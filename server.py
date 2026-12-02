@@ -94,6 +94,11 @@ def make_rug(rnd, a):
     return {"kind": "rug", "shape": "rect", "x": x, "y": y, "w": w, "h": h, "color": rnd.choice(FABRICS), "solid": False}
 
 
+def make_lamp(rnd, a):
+    x, y = rand_pt(rnd, a)
+    return {"kind": "lamp", "shape": "circle", "x": x, "y": y, "r": 14, "reach": 8, "solid": True}
+
+
 def make_hightable(rnd, a):
     x, y = rand_pt(rnd, a)
     return {"kind": "hightable", "shape": "circle", "x": x, "y": y, "r": 22, "reach": 10, "color": rnd.choice(WOODS), "solid": True}
@@ -142,6 +147,8 @@ def gen_world(seed=None):
                 place(rnd, inner, furniture, rnd.choice([make_table, make_table, make_sofa, make_sofa, make_armchair]), keep)
             for _ in range(rnd.randint(1, 3)):
                 place(rnd, inner, furniture, make_plant, keep, pad=30)
+            for _ in range(rnd.randint(1, 2)):
+                place(rnd, inner, furniture, make_lamp, keep, pad=40)
             rooms.append({
                 "id": f"r{len(rooms)}", "name": names[len(rooms)], "x": x, "y": y, "w": w, "h": ROOM_H,
                 "floor": rnd.choice(FLOORS), "door": {"x": dx, "y": dy, "w": DOOR, "h": WALL},
@@ -159,6 +166,8 @@ def gen_world(seed=None):
         place(rnd, lobby_area, lobby, make_hightable, lobby_keepout, pad=160)
     for _ in range(rnd.randint(4, 7)):
         place(rnd, lobby_area, lobby, make_plant, lobby_keepout, pad=120)
+    for _ in range(rnd.randint(2, 4)):
+        place(rnd, lobby_area, lobby, make_lamp, lobby_keepout, pad=140)
 
     return {"w": W, "h": H, "wall": WALL, "rooms": rooms,
             "lobby": {"x": 0, "y": ROOM_H, "w": W, "h": H - 2 * ROOM_H, "furniture": lobby}}

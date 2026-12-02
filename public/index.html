@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Proximity Chat</title>
 <style>
-  :root { --bg:#f6f3ee; --ink:#2b3437; --muted:#7a8588; --panel:#ffffffee; }
+  :root { --bg:#f6f3ee; --ink:#2b3437; --muted:#7a8588; --panel:#ffffffee; --btn:#eeeeee; --accent:#de846a;
+    --font:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
-    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow:hidden;
+    font: 14px/1.4 var(--font); overflow:hidden;
     -webkit-user-select:none; user-select:none; }
   canvas { display:block; touch-action:none; }
+  canvas.pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
   button { font:inherit; color:inherit; }
   #join { position:fixed; inset:0; display:grid; place-items:center; background:var(--bg); z-index:10; }
   #join form { background:#fff; padding:28px 32px; border-radius:16px; box-shadow:0 10px 40px #0001; width:min(340px, 92vw); }
@@ -24,8 +26,8 @@
   #err { color:#c0392b; margin-top:10px; min-height:1em; }
   .panel { position:fixed; background:var(--panel); border-radius:12px; box-shadow:0 4px 20px #0001; display:none; }
   #hud { top:12px; left:12px; padding:8px 10px; gap:8px; align-items:center; flex-wrap:wrap; max-width:calc(100vw - 24px); }
-  #hud button { border:0; background:#eee; padding:6px 10px; border-radius:8px; cursor:pointer; }
-  #hud button.off { background:#de846a; color:#fff; }
+  #hud button { border:0; background:var(--btn); padding:6px 10px; border-radius:8px; cursor:pointer; }
+  #hud button.off { background:var(--accent); color:#fff; }
   #where { font-weight:600; padding:0 4px; }
   #where small { font-weight:400; color:var(--muted); }
   #nearby { top:12px; right:12px; width:220px; padding:10px 14px; }
@@ -33,18 +35,18 @@
   .row { display:flex; align-items:center; gap:8px; margin:6px 0; }
   .row .dot { width:10px; height:10px; border-radius:50%; flex:none; }
   .row .nm { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .row .bar { width:60px; height:6px; background:#eee; border-radius:3px; overflow:hidden; }
+  .row .bar { width:60px; height:6px; background:var(--btn); border-radius:3px; overflow:hidden; }
   .row .bar i { display:block; height:100%; background:var(--ink); }
   .hint { color:var(--muted); }
   #emojis { bottom:14px; left:50%; transform:translateX(-50%); padding:6px; gap:2px; }
   #emojis button { border:0; background:none; font-size:24px; padding:4px 8px; border-radius:8px; cursor:pointer; position:relative; }
-  #emojis button:hover { background:#0000000d; }
+  #emojis button:hover { background:var(--btn); }
   #emojis button kbd { position:absolute; right:2px; bottom:0; font:10px sans-serif; color:var(--muted); }
   #emojis .sep { width:1px; background:#0001; margin:4px 4px; }
-  #help { bottom:14px; right:12px; padding:10px 14px; font-size:12px; color:var(--muted); line-height:1.7; }
+  #help { bottom:14px; left:12px; padding:10px 14px; font-size:12px; color:var(--muted); line-height:1.7; }
   #help b { color:var(--ink); font-weight:600; }
   #toasts { position:fixed; bottom:84px; left:50%; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; pointer-events:none; z-index:5; }
-  .toast { background:var(--ink); color:#fff; padding:8px 14px; border-radius:20px; box-shadow:0 4px 16px #0003;
+  .toast { background:var(--ink); color:var(--bg); padding:8px 14px; border-radius:20px; box-shadow:0 4px 16px #0003;
     animation: toast 3.2s ease forwards; white-space:nowrap; }
   @keyframes toast { 0%{opacity:0; transform:translateY(8px)} 8%,80%{opacity:1; transform:none} 100%{opacity:0} }
   @media (max-width: 760px) {
@@ -68,15 +70,20 @@
 <div id="hud" class="panel">
   <button id="mute">🎙 Mic on</button>
   <button id="cam">📷 Camera on</button>
+  <button id="music">🎵 Music on</button>
+  <button id="style" title="Try a different look (T)">🎨 Style</button>
   <span id="where"></span>
 </div>
 <div id="nearby" class="panel"><h3>Who you can hear</h3><div id="list"></div></div>
 <div id="emojis" class="panel"></div>
 <div id="help" class="panel">
   <b>Move</b> arrows / WASD / click the floor<br>
+  <b>Sprint</b> hold Shift (stamina recharges)<br>
   <b>Nudge</b> Space, or click someone next to you<br>
   <b>Door</b> E near a door, or click it<br>
-  <b>React</b> 1–6 · <b>Mute</b> M · <b>Camera</b> V
+  <b>React</b> 1–6 · <b>Mute</b> M · <b>Camera</b> V<br>
+  <b>Music</b> N · <b>Style</b> T<br>
+  <b>Map</b> click the minimap to walk there
 </div>
 <div id="toasts"></div>
 <canvas id="c"></canvas>
@@ -96,6 +103,9 @@ const NUDGE_RANGE = 140;    // how close you must be to nudge someone
 const NUDGE_SPEED = 1500;   // how hard a nudge launches them (they slide ~SPEED/FRICTION px)
 const FRICTION = 2.6;
 const NUDGE_COOLDOWN = 1200;
+const SPRINT_MULT = 2.2;    // sprint speed vs walking
+const SPRINT_SECONDS = 1.6; // a full stamina bar lasts this long
+const RECHARGE_SECONDS = 3.5; // and takes this long to refill (after a short breather)
 const COLORS = ['#369693', '#de846a', '#96d1ab', '#f1b57a', '#a27c9b', '#415a5f'];
 const EMOJIS = ['👋', '😂', '❤️', '👏', '🔥', '😮'];
 const SYSTEM_EMOJIS = ['😵', '💥', '🚪'];
@@ -108,7 +118,9 @@ function volumeAt(d) {
 }
 
 // ---------- State ----------
-const me = { id: null, name: '', color: COLORS[0], x: 0, y: 0, vx: 0, vy: 0, level: 0, cam: false, reactions: [] };
+const me = { id: null, name: '', color: COLORS[0], x: 0, y: 0, vx: 0, vy: 0, level: 0, cam: false, reactions: [],
+  stamina: 1, sprinting: false, rest: 0, spd: 0 };
+let sprintBurstUntil = 0; // phones: tapping the run button gives a short burst
 const peers = new Map(); // id -> { info, pc, x, y, tx, ty, hasPos, cam, vid, gain, filter, panner, analyser, level, vol, reactions, queue }
 let world, doors = {}, solids = [];
 let localStream, ctx, localAnalyser;
@@ -187,6 +199,7 @@ async function join() {
   me.id = res.id;
   world = res.world; doors = res.doors;
   buildSolids();
+  Music.init(ctx, world);
   [me.x, me.y] = spawnPoint();
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
@@ -501,25 +514,41 @@ const nudgeBtn = document.createElement('button');
 nudgeBtn.innerHTML = '👉<kbd>␣</kbd>'; nudgeBtn.title = 'Nudge the nearest person (Space)';
 nudgeBtn.onclick = nudgeNearest;
 emojiBar.appendChild(nudgeBtn);
+const runBtn = document.createElement('button');
+runBtn.innerHTML = '🏃<kbd>⇧</kbd>'; runBtn.title = 'Sprint (hold Shift)';
+runBtn.onclick = () => { sprintBurstUntil = performance.now() + 1200; };
+emojiBar.appendChild(runBtn);
 
 // ---------- Input ----------
 const KEYMAP = { ArrowUp:'u', KeyW:'u', ArrowDown:'d', KeyS:'d', ArrowLeft:'l', KeyA:'l', ArrowRight:'r', KeyD:'r' };
 addEventListener('keydown', e => {
   if (!me.id || e.target.tagName === 'INPUT') return;
   if (KEYMAP[e.code]) { keys.add(KEYMAP[e.code]); walkTarget = null; e.preventDefault(); return; }
+  if (e.key === 'Shift') { keys.add('shift'); return; }
   if (e.repeat) return;
   if (e.code === 'Space') { e.preventDefault(); nudgeNearest(); }
   else if (e.code === 'KeyE') { const r = doorNear(); if (r) doorAction(r); }
   else if (e.code === 'KeyM') toggleMute();
   else if (e.code === 'KeyV') toggleCam();
+  else if (e.code === 'KeyT') cycleTheme();
+  else if (e.code === 'KeyN') Music.toggle();
   else if (/^Digit[1-6]$/.test(e.code)) react(EMOJIS[+e.code.slice(5) - 1]);
 });
-addEventListener('keyup', e => KEYMAP[e.code] && keys.delete(KEYMAP[e.code]));
-addEventListener('blur', () => keys.clear());
+addEventListener('keyup', e => {
+  if (KEYMAP[e.code]) keys.delete(KEYMAP[e.code]);
+  if (e.key === 'Shift') keys.delete('shift');
+});
+addEventListener('blur', () => { keys.clear(); steer = null; });
 
 const cv = document.getElementById('c'), g = cv.getContext('2d');
 cv.addEventListener('pointerdown', e => {
   if (!me.id) return;
+  // tapped the minimap? walk to that spot
+  const m = minimapBox();
+  if (e.clientX >= m.x - 4 && e.clientX <= m.x + m.w + 4 && e.clientY >= m.y - 4 && e.clientY <= m.y + m.h + 4) {
+    walkTarget = { x: (e.clientX - m.x) / m.s, y: (e.clientY - m.y) / m.s, stuck: 0 };
+    return;
+  }
   const wx = e.clientX + me.x - innerWidth / 2, wy = e.clientY + me.y - innerHeight / 2;
   // clicked someone? nudge them if they're next to you, otherwise walk over
   for (const p of peers.values()) {
@@ -531,8 +560,25 @@ cv.addEventListener('pointerdown', e => {
   // clicked a door you're near?
   const r = doorNear();
   if (r && Math.hypot(wx - (r.door.x + r.door.w / 2), wy - (r.door.y + r.door.h / 2)) < 60) return doorAction(r);
+  // otherwise: walk there, and keep following your finger (or mouse) for as long as it's held down
   walkTarget = { x: wx, y: wy, stuck: 0 };
+  steer = { id: e.pointerId, sx: e.clientX, sy: e.clientY, t0: performance.now() };
+  try { cv.setPointerCapture(e.pointerId); } catch {}
 });
+// While held, the target is "where your finger is on screen", re-read every frame. The view
+// follows you, so holding still off to one side keeps you walking that way, like a joystick.
+let steer = null;
+cv.addEventListener('pointermove', e => {
+  if (steer && e.pointerId === steer.id) { steer.sx = e.clientX; steer.sy = e.clientY; }
+});
+function endSteer(e) {
+  if (!steer || e.pointerId !== steer.id) return;
+  const held = performance.now() - steer.t0 > 250;
+  steer = null;
+  if (held) walkTarget = null; // let go after steering: stop. A quick tap still walks to the spot.
+}
+cv.addEventListener('pointerup', endSteer);
+cv.addEventListener('pointercancel', endSteer);
 
 const muteBtn = document.getElementById('mute');
 function toggleMute() {
@@ -574,13 +620,6 @@ function moveBy(dx, dy) {
 }
 
 // ---------- Render loop ----------
-function resize() {
-  const dpr = devicePixelRatio || 1;
-  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
-  cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px';
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-}
-addEventListener('resize', resize); resize();
 
 const bubbleR = p => BUBBLE_MIN + (BUBBLE_MAX - BUBBLE_MIN) * p.vol;
 let last = performance.now(), lastRoom;
@@ -590,28 +629,45 @@ function frame(now) {
 
   // walking: keys first, otherwise head for a clicked spot
   let dx = (keys.has('r') - keys.has('l')), dy = (keys.has('d') - keys.has('u'));
+  if (steer) walkTarget = { x: steer.sx + me.x - innerWidth / 2, y: steer.sy + me.y - innerHeight / 2, steering: true };
   if (!dx && !dy && walkTarget) {
     const tx = walkTarget.x - me.x, ty = walkTarget.y - me.y, d = Math.hypot(tx, ty);
-    if (d < 8) walkTarget = null; else { dx = tx / d; dy = ty / d; }
+    // when steering, a finger resting on your own bubble means "stand still"
+    if (d < (walkTarget.steering ? 30 : 8)) { if (!walkTarget.steering) walkTarget = null; }
+    else { dx = tx / d; dy = ty / d; }
+  }
+  // sprinting drains stamina; you need a little back before you can sprint again
+  const wantSprint = (dx || dy) && (keys.has('shift') || now < sprintBurstUntil);
+  if (wantSprint && me.stamina > 0 && (me.sprinting || me.stamina > 0.2)) {
+    me.sprinting = true; me.rest = 0;
+    me.stamina = Math.max(0, me.stamina - dt / SPRINT_SECONDS);
+  } else {
+    me.sprinting = false;
+    if ((me.rest += dt) > 0.5) me.stamina = Math.min(1, me.stamina + dt / RECHARGE_SECONDS);
   }
   if (dx || dy) {
-    const n = Math.hypot(dx, dy);
-    moveBy(dx / n * SPEED * dt, dy / n * SPEED * dt);
+    const n = Math.hypot(dx, dy), sp = SPEED * (me.sprinting ? SPRINT_MULT : 1);
+    moveBy(dx / n * sp * dt, dy / n * sp * dt);
   }
   // sliding after a nudge
   if (Math.abs(me.vx) + Math.abs(me.vy) > 5) {
     moveBy(me.vx * dt, me.vy * dt);
     const f = Math.exp(-FRICTION * dt); me.vx *= f; me.vy *= f;
   } else me.vx = me.vy = 0;
-  if (walkTarget && (dx || dy) && Math.hypot(me.x - ox, me.y - oy) < 0.5) {
+  if (walkTarget && !walkTarget.steering && (dx || dy) && Math.hypot(me.x - ox, me.y - oy) < 0.5) {
     if ((walkTarget.stuck = (walkTarget.stuck || 0) + dt) > 0.3) walkTarget = null; // blocked by furniture
   }
   if (me.x !== ox || me.y !== oy) sendPos(false);
 
   // smooth remote positions + update audio mix
   me.level = me.level * 0.7 + levelOf(localAnalyser) * 0.3;
+  me.spd = me.spd * 0.8 + Math.hypot(me.x - ox, me.y - oy) / Math.max(dt, 1e-3) * 0.2;
   for (const p of peers.values()) {
-    if (p.hasPos) { p.x += (p.tx - p.x) * 0.25; p.y += (p.ty - p.y) * 0.25; }
+    if (p.hasPos) {
+      const px = p.x, py = p.y;
+      p.x += (p.tx - p.x) * 0.25; p.y += (p.ty - p.y) * 0.25;
+      p.spd = (p.spd || 0) * 0.8 + Math.hypot(p.x - px, p.y - py) / Math.max(dt, 1e-3) * 0.2; // for dust puffs
+    }
     const h = p.hasPos ? hearing(me.x, me.y, p.x, p.y) : { vol: 0, muffled: false };
     p.vol = h.vol;
     p.level = p.level * 0.7 + levelOf(p.analyser) * 0.3;
@@ -628,198 +684,16 @@ function frame(now) {
   if (roomKey !== lastRoom) {
     lastRoom = roomKey;
     document.getElementById('where').innerHTML = room
-      ? `📍 ${esc(room.name)} <small>${doors[room.id] ? '· door open' : '· 🔒 private'}</small>`
+      ? `📍 ${esc(room.name)} <small>${doors[room.id] ? '· door open' : '· 🔒 private'} · 🎵 ${Music.styleLabel(room.id)}</small>`
       : '📍 Lobby';
   }
 
-  draw(now);
+  Music.update(me.x, me.y);
+  draw(now, dt);
   updateList();
   requestAnimationFrame(frame);
 }
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-
-function rr(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
-function disc(x, y, r) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); }
-
-function drawFurniture(f) {
-  switch (f.kind) {
-    case 'rug':
-      g.fillStyle = f.color + '40'; rr(f.x, f.y, f.w, f.h, 14); g.fill();
-      g.strokeStyle = f.color + '80'; g.lineWidth = 3; rr(f.x + 9, f.y + 9, f.w - 18, f.h - 18, 9); g.stroke();
-      break;
-    case 'table':
-      g.fillStyle = '#d6c6b0';
-      for (let i = 0; i < f.seats; i++) {
-        const a = i / f.seats * Math.PI * 2 + f.x;
-        disc(f.x + Math.cos(a) * (f.r + 14), f.y + Math.sin(a) * (f.r + 14), 10); g.fill();
-      }
-      g.fillStyle = f.color; disc(f.x, f.y, f.r); g.fill();
-      g.strokeStyle = '#00000022'; g.lineWidth = 3; disc(f.x, f.y, f.r - 6); g.stroke();
-      break;
-    case 'hightable':
-      g.fillStyle = f.color; disc(f.x, f.y, f.r); g.fill();
-      g.fillStyle = '#ffffff40'; disc(f.x - 5, f.y - 5, f.r * 0.4); g.fill();
-      break;
-    case 'sofa': {
-      g.fillStyle = f.color; rr(f.x, f.y, f.w, f.h, 12); g.fill();
-      g.fillStyle = '#ffffff2a';
-      const horiz = f.w > f.h, n = 3;
-      for (let i = 0; i < n; i++) {
-        if (horiz) { rr(f.x + 8 + i * (f.w - 16) / n, f.y + 16, (f.w - 16) / n - 4, f.h - 22, 6); }
-        else { rr(f.x + 16, f.y + 8 + i * (f.h - 16) / n, f.w - 22, (f.h - 16) / n - 4, 6); }
-        g.fill();
-      }
-      break;
-    }
-    case 'armchair':
-      g.fillStyle = f.color; rr(f.x, f.y, f.w, f.h, 14); g.fill();
-      g.fillStyle = '#ffffff2a'; rr(f.x + 10, f.y + 12, f.w - 20, f.h - 18, 8); g.fill();
-      break;
-    case 'shelf': {
-      g.fillStyle = f.color; g.fillRect(f.x, f.y, f.w, f.h);
-      const horiz = f.w > f.h, len = horiz ? f.w : f.h;
-      for (let i = 6, k = 0; i < len - 10; i += 9 + (k % 3) * 2, k++) {
-        g.fillStyle = COLORS[(k * 7 + Math.round(f.x)) % COLORS.length];
-        if (horiz) g.fillRect(f.x + i, f.y + 4, 7, f.h - 8); else g.fillRect(f.x + 4, f.y + i, f.w - 8, 7);
-      }
-      break;
-    }
-    case 'plant':
-      g.fillStyle = '#c47a55'; disc(f.x, f.y, f.r * 0.75); g.fill();
-      g.fillStyle = '#5f9e6e';
-      for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2 + f.y; disc(f.x + Math.cos(a) * f.r * 0.55, f.y + Math.sin(a) * f.r * 0.55, f.r * 0.5); g.fill(); }
-      g.fillStyle = '#4c8a5b'; disc(f.x, f.y, f.r * 0.45); g.fill();
-      break;
-    case 'bar':
-      g.fillStyle = '#d6c6b0';
-      for (let x = f.x + 24; x < f.x + f.w - 10; x += 52) { disc(x, f.y + f.h + 20, 11); g.fill(); }
-      g.fillStyle = f.color; rr(f.x, f.y, f.w, f.h, 8); g.fill();
-      g.fillStyle = '#ffffff25'; rr(f.x + 6, f.y + 6, f.w - 12, 10, 4); g.fill();
-      g.fillStyle = '#fff'; g.font = '600 12px -apple-system, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText('BAR', f.x + f.w / 2, f.y + f.h / 2 + 5);
-      break;
-  }
-}
-
-function draw(now) {
-  const W = innerWidth, H = innerHeight, T = world.wall;
-  const cx = me.x - W / 2, cy = me.y - H / 2; // camera follows you
-  const myRoom = roomAt(me.x, me.y);
-  g.fillStyle = '#e2ddd3'; g.fillRect(0, 0, W, H);
-  g.save(); g.translate(-cx, -cy);
-
-  // floors
-  g.fillStyle = '#f6f3ee'; g.fillRect(0, 0, world.w, world.h);
-  g.strokeStyle = '#00000008'; g.lineWidth = 1;
-  for (let x = 0; x <= world.w; x += 80) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, world.h); g.stroke(); }
-  for (let y = 0; y <= world.h; y += 80) { g.beginPath(); g.moveTo(0, y); g.lineTo(world.w, y); g.stroke(); }
-  for (const r of world.rooms) { g.fillStyle = r.floor; g.fillRect(r.x, r.y, r.w, r.h); }
-
-  // furniture: rugs underneath everything else
-  const all = [...world.lobby.furniture, ...world.rooms.flatMap(r => r.furniture)];
-  all.filter(f => f.kind === 'rug').forEach(drawFurniture);
-  all.filter(f => f.kind !== 'rug').forEach(drawFurniture);
-
-  // walls, doors, names
-  for (const r of world.rooms) {
-    const d = r.door, open = doors[r.id];
-    g.fillStyle = '#415a5f';
-    for (const s of solids) if (s.shape === 'rect' && !s.kind && s.x >= r.x && s.x < r.x + r.w && s.y >= r.y && s.y < r.y + r.h) g.fillRect(s.x, s.y, s.w, s.h);
-    if (open) {
-      g.fillStyle = '#ffffff'; g.fillRect(d.x, d.y + 4, d.w, d.h - 8); // threshold
-    } else {
-      g.fillStyle = '#b98b5e'; g.fillRect(d.x, d.y - 2, d.w, d.h + 4);
-      g.fillStyle = '#e8c96b'; disc(d.x + d.w - 14, d.y + d.h / 2, 4); g.fill();
-    }
-    const labelY = r.y === 0 ? r.y + T + 22 : r.y + r.h - T - 20;
-    g.fillStyle = '#2b3437aa'; g.font = '600 14px -apple-system, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText((open ? '' : '🔒 ') + r.name, r.x + r.w / 2, labelY);
-  }
-
-  // closed rooms you're not in are dimmed: you can see in, but can't hear
-  for (const r of world.rooms) if (!doors[r.id] && r !== myRoom) {
-    g.fillStyle = '#2b343722'; g.fillRect(r.x, r.y, r.w, r.h);
-  }
-  // and if you're in a closed room, the outside is dimmed
-  if (myRoom && !doors[myRoom.id]) {
-    g.fillStyle = '#2b34371a';
-    g.fillRect(0, 0, world.w, myRoom.y); g.fillRect(0, myRoom.y + myRoom.h, world.w, world.h);
-    g.fillRect(0, myRoom.y, myRoom.x, myRoom.h); g.fillRect(myRoom.x + myRoom.w, myRoom.y, world.w, myRoom.h);
-  }
-
-  // hearing range around you
-  const grad = g.createRadialGradient(me.x, me.y, NEAR * 0.5, me.x, me.y, MAX_HEAR);
-  grad.addColorStop(0, me.color + '26'); grad.addColorStop(1, me.color + '00');
-  g.fillStyle = grad; disc(me.x, me.y, MAX_HEAR); g.fill();
-
-  // lines to people you can hear
-  for (const p of peers.values()) if (p.hasPos && p.vol > 0.02) {
-    g.strokeStyle = `rgba(43,52,55,${p.vol * 0.35})`; g.lineWidth = 1 + p.vol * 2;
-    g.beginPath(); g.moveTo(me.x, me.y); g.lineTo(p.x, p.y); g.stroke();
-  }
-
-  // people: far first so nearby faces sit on top
-  const drawOrder = [...peers.values()].filter(p => p.hasPos).sort((a, b) => a.vol - b.vol);
-  for (const p of drawOrder) {
-    const r = bubbleR(p);
-    avatar(p.x, p.y, r, p.info.color, p.info.name, p.level, 0.4 + p.vol * 0.6, p.cam && p.vid, false);
-    drawReactions(p.reactions, p.x, p.y, r, now);
-    if (nudgeable(p)) { g.strokeStyle = '#2b343755'; g.setLineDash([4, 5]); g.lineWidth = 2; disc(p.x, p.y, r + 8); g.stroke(); g.setLineDash([]); }
-  }
-  const spin = Math.min(1, Math.hypot(me.vx, me.vy) / NUDGE_SPEED);
-  g.save(); g.translate(me.x, me.y); g.rotate(spin * now / 60); g.translate(-me.x, -me.y);
-  avatar(me.x, me.y, BUBBLE_ME, me.color, me.name + ' (you)', me.level, 1, me.cam && me.vid, true);
-  g.restore();
-  drawReactions(me.reactions, me.x, me.y, BUBBLE_ME, now);
-
-  // door prompt
-  const near = doorNear();
-  if (near) {
-    const d = near.door, label = `E · ${doorLabel(near)}`;
-    g.font = '600 12px -apple-system, sans-serif';
-    const w = g.measureText(label).width + 18, bx = d.x + d.w / 2, by = d.y + d.h / 2;
-    g.fillStyle = '#2b3437e6'; rr(bx - w / 2, by - 13, w, 26, 13); g.fill();
-    g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, bx, by + 1);
-  }
-  g.restore();
-}
-
-function drawReactions(list, x, y, r, now) {
-  for (let i = list.length - 1; i >= 0; i--) {
-    const age = (now - list[i].t) / 1000;
-    if (age > 2.4) { list.splice(i, 1); continue; }
-    g.globalAlpha = Math.min(1, (2.4 - age) * 2);
-    g.font = `${28 + Math.min(age * 30, 8)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(list[i].e, x + Math.sin(age * 5 + i) * 8, y - r - 18 - age * 40);
-  }
-  g.globalAlpha = 1;
-}
-
-function avatar(x, y, r, color, name, level, alpha, vid, mirror) {
-  g.globalAlpha = alpha;
-  if (level > 0.05) { // speaking ring
-    g.strokeStyle = color; g.lineWidth = 3;
-    disc(x, y, r + 4 + level * 10); g.stroke();
-  }
-  g.fillStyle = color; disc(x, y, r); g.fill();
-  if (vid && vid.readyState >= 2 && vid.videoWidth) {
-    // centre-crop the frame to a square and clip it to the circle
-    const vw = vid.videoWidth, vh = vid.videoHeight, s = Math.min(vw, vh);
-    g.save();
-    disc(x, y, r - 2); g.clip();
-    g.translate(x, y); if (mirror) g.scale(-1, 1);
-    g.drawImage(vid, (vw - s) / 2, (vh - s) / 2, s, s, -r, -r, r * 2, r * 2);
-    g.restore();
-  } else {
-    g.fillStyle = '#fff'; g.font = `600 ${Math.round(r * 0.6)}px -apple-system, sans-serif`;
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(name.replace(' (you)', '').slice(0, 1).toUpperCase(), x, y + 1);
-  }
-  g.fillStyle = '#2b3437'; g.font = '12px -apple-system, sans-serif';
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(name, x, y + r + 14);
-  g.globalAlpha = 1;
-}
 
 const listEl = document.getElementById('list');
 let lastList = 0;
@@ -839,5 +713,8 @@ function updateList() {
   }
 }
 </script>
+<script src="themes.js"></script>
+<script src="render.js"></script>
+<script src="music.js"></script>
 </body>
 </html>
