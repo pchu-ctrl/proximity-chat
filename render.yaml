@@ -1,0 +1,10 @@
+# Render Blueprint: one free web service running the Python server.
+# Render gives it a permanent https://<name>.onrender.com address.
+services:
+  - type: web
+    name: proximity-chat
+    runtime: python
+    plan: free
+    buildCommand: echo "nothing to build"
+    startCommand: python3 server.py
+    healthCheckPath: /health

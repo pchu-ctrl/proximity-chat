@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Proximity Chat</title>
+<style>
+  :root { --bg:#f6f3ee; --ink:#2b3437; --muted:#7a8588; --panel:#ffffffee; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow:hidden;
+    -webkit-user-select:none; user-select:none; }
+  canvas { display:block; touch-action:none; }
+  button { font:inherit; color:inherit; }
+  #join { position:fixed; inset:0; display:grid; place-items:center; background:var(--bg); z-index:10; }
+  #join form { background:#fff; padding:28px 32px; border-radius:16px; box-shadow:0 10px 40px #0001; width:min(340px, 92vw); }
+  #join h1 { margin:0 0 4px; font-size:22px; }
+  #join p { margin:0 0 18px; color:var(--muted); }
+  #join input { width:100%; padding:10px 12px; border:1px solid #ddd; border-radius:8px; font:inherit; margin-bottom:12px; -webkit-user-select:text; user-select:text; }
+  #swatches { display:flex; gap:8px; margin-bottom:16px; }
+  #swatches button { width:28px; height:28px; border-radius:50%; border:3px solid transparent; cursor:pointer; }
+  #swatches button.on { border-color:var(--ink); }
+  #join .go { width:100%; padding:11px; border:0; border-radius:8px; background:var(--ink); color:#fff; font-weight:600; cursor:pointer; }
+  #err { color:#c0392b; margin-top:10px; min-height:1em; }
+  .panel { position:fixed; background:var(--panel); border-radius:12px; box-shadow:0 4px 20px #0001; display:none; }
+  #hud { top:12px; left:12px; padding:8px 10px; gap:8px; align-items:center; flex-wrap:wrap; max-width:calc(100vw - 24px); }
+  #hud button { border:0; background:#eee; padding:6px 10px; border-radius:8px; cursor:pointer; }
+  #hud button.off { background:#de846a; color:#fff; }
+  #where { font-weight:600; padding:0 4px; }
+  #where small { font-weight:400; color:var(--muted); }
+  #nearby { top:12px; right:12px; width:220px; padding:10px 14px; }
+  #nearby h3 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .row { display:flex; align-items:center; gap:8px; margin:6px 0; }
+  .row .dot { width:10px; height:10px; border-radius:50%; flex:none; }
+  .row .nm { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .bar { width:60px; height:6px; background:#eee; border-radius:3px; overflow:hidden; }
+  .row .bar i { display:block; height:100%; background:var(--ink); }
+  .hint { color:var(--muted); }
+  #emojis { bottom:14px; left:50%; transform:translateX(-50%); padding:6px; gap:2px; }
+  #emojis button { border:0; background:none; font-size:24px; padding:4px 8px; border-radius:8px; cursor:pointer; position:relative; }
+  #emojis button:hover { background:#0000000d; }
+  #emojis button kbd { position:absolute; right:2px; bottom:0; font:10px sans-serif; color:var(--muted); }
+  #emojis .sep { width:1px; background:#0001; margin:4px 4px; }
+  #help { bottom:14px; right:12px; padding:10px 14px; font-size:12px; color:var(--muted); line-height:1.7; }
+  #help b { color:var(--ink); font-weight:600; }
+  #toasts { position:fixed; bottom:84px; left:50%; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; pointer-events:none; z-index:5; }
+  .toast { background:var(--ink); color:#fff; padding:8px 14px; border-radius:20px; box-shadow:0 4px 16px #0003;
+    animation: toast 3.2s ease forwards; white-space:nowrap; }
+  @keyframes toast { 0%{opacity:0; transform:translateY(8px)} 8%,80%{opacity:1; transform:none} 100%{opacity:0} }
+  @media (max-width: 760px) {
+    #nearby, #help { display:none !important; }
+    #emojis button { font-size:22px; padding:4px 6px; }
+    #emojis kbd { display:none; }
+  }
+</style>
+</head>
+<body>
+<div id="join">
+  <form id="joinForm">
+    <h1>Proximity Chat</h1>
+    <p>Walk up to a group to hear them. Duck into a side room and close the door for a private chat.</p>
+    <input id="name" placeholder="Your name" maxlength="24" autocomplete="off" required>
+    <div id="swatches"></div>
+    <button class="go" type="submit">Join the room</button>
+    <div id="err"></div>
+  </form>
+</div>
+<div id="hud" class="panel">
+  <button id="mute">🎙 Mic on</button>
+  <button id="cam">📷 Camera on</button>
+  <span id="where"></span>
+</div>
+<div id="nearby" class="panel"><h3>Who you can hear</h3><div id="list"></div></div>
+<div id="emojis" class="panel"></div>
+<div id="help" class="panel">
+  <b>Move</b> arrows / WASD / click the floor<br>
+  <b>Nudge</b> Space, or click someone next to you<br>
+  <b>Door</b> E near a door, or click it<br>
+  <b>React</b> 1–6 · <b>Mute</b> M · <b>Camera</b> V
+</div>
+<div id="toasts"></div>
+<canvas id="c"></canvas>
+
+<script>
+// ---------- Tuning ----------
+const SPEED = 260;          // walking speed, px per second
+const COLLIDE_R = 26;       // your body size for bumping into walls and furniture
+const BUBBLE_ME = 44;       // your own bubble
+const BUBBLE_MIN = 24;      // someone far away
+const BUBBLE_MAX = 56;      // someone right next to you
+const NEAR = 110;           // inside this distance: full volume
+const FALLOFF = 140;        // how quickly volume drops past NEAR
+const MAX_HEAR = 750;       // beyond this: silent
+const WALL_MUFFLE = 0.45;   // volume through an open doorway into another space
+const NUDGE_RANGE = 140;    // how close you must be to nudge someone
+const NUDGE_SPEED = 1500;   // how hard a nudge launches them (they slide ~SPEED/FRICTION px)
+const FRICTION = 2.6;
+const NUDGE_COOLDOWN = 1200;
+const COLORS = ['#369693', '#de846a', '#96d1ab', '#f1b57a', '#a27c9b', '#415a5f'];
+const EMOJIS = ['👋', '😂', '❤️', '👏', '🔥', '😮'];
+const SYSTEM_EMOJIS = ['😵', '💥', '🚪'];
+
+function volumeAt(d) {
+  if (d <= NEAR) return 1;
+  if (d >= MAX_HEAR) return 0;
+  const k = (d - NEAR) / FALLOFF;
+  return (1 / (1 + k * k)) * Math.min(1, (MAX_HEAR - d) / 150);
+}
+
+// ---------- State ----------
+const me = { id: null, name: '', color: COLORS[0], x: 0, y: 0, vx: 0, vy: 0, level: 0, cam: false, reactions: [] };
+const peers = new Map(); // id -> { info, pc, x, y, tx, ty, hasPos, cam, vid, gain, filter, panner, analyser, level, vol, reactions, queue }
+let world, doors = {}, solids = [];
+let localStream, ctx, localAnalyser;
+const keys = new Set();
+let walkTarget = null, lastNudge = 0, lastKnock = 0;
+
+// ---------- Join screen ----------
+const sw = document.getElementById('swatches');
+COLORS.forEach((c, i) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.style.background = c; if (i === 0) b.className = 'on';
+  b.onclick = () => { me.color = c; [...sw.children].forEach(x => x.className = ''); b.className = 'on'; };
+  sw.appendChild(b);
+});
+document.getElementById('name').value = localStorage.getItem('pc-name') || '';
+
+document.getElementById('joinForm').onsubmit = async (e) => {
+  e.preventDefault();
+  me.name = document.getElementById('name').value.trim() || 'Guest';
+  localStorage.setItem('pc-name', me.name);
+  const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  // Small square video keeps a many-person mesh affordable; it's shown in a circle anyway.
+  const video = { width: { ideal: 240 }, height: { ideal: 240 }, frameRate: { ideal: 15, max: 20 }, facingMode: 'user' };
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio, video });
+  } catch {
+    try { localStream = await navigator.mediaDevices.getUserMedia({ audio }); } // no camera: join audio-only
+    catch {
+      document.getElementById('err').textContent = 'Microphone access is needed to join.';
+      return;
+    }
+  }
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume();
+  localAnalyser = makeAnalyser(ctx.createMediaStreamSource(new MediaStream(localStream.getAudioTracks())));
+  me.vid = makeVideoEl(new MediaStream(localStream.getVideoTracks()));
+  me.cam = localStream.getVideoTracks().length > 0;
+  if (!me.cam) camBtn.style.display = 'none';
+
+  const res = await post('/join', { name: me.name, color: me.color });
+  me.id = res.id;
+  world = res.world; doors = res.doors;
+  buildSolids();
+  [me.x, me.y] = spawnPoint();
+  for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
+
+  document.getElementById('join').style.display = 'none';
+  for (const id of ['hud', 'emojis', 'nearby', 'help']) document.getElementById(id).style.display = 'flex';
+  document.getElementById('nearby').style.display = 'block';
+  document.getElementById('help').style.display = 'block';
+  poll();
+  requestAnimationFrame(frame);
+};
+
+window.addEventListener('pagehide', () => {
+  if (me.id) navigator.sendBeacon('/leave', JSON.stringify({ from: me.id }));
+});
+
+// ---------- World geometry ----------
+function buildSolids() {
+  const T = world.wall;
+  solids = [];
+  for (const r of world.rooms) {
+    const d = r.door, walls = [
+      { x: r.x, y: r.y, w: r.w, h: T }, { x: r.x, y: r.y + r.h - T, w: r.w, h: T },
+      { x: r.x, y: r.y, w: T, h: r.h }, { x: r.x + r.w - T, y: r.y, w: T, h: r.h },
+    ];
+    for (const wl of walls) {
+      if (wl.h === T && wl.y === d.y) { // the wall with the doorway: split it around the gap
+        solids.push({ shape: 'rect', x: wl.x, y: wl.y, w: d.x - wl.x, h: T });
+        solids.push({ shape: 'rect', x: d.x + d.w, y: wl.y, w: wl.x + wl.w - d.x - d.w, h: T });
+      } else solids.push({ shape: 'rect', ...wl });
+    }
+    for (const f of r.furniture) if (f.solid) solids.push(f);
+  }
+  for (const f of world.lobby.furniture) if (f.solid) solids.push(f);
+}
+
+function circleRect(x, y, r, b) {
+  const cx = Math.max(b.x, Math.min(x, b.x + b.w)), cy = Math.max(b.y, Math.min(y, b.y + b.h));
+  return (x - cx) ** 2 + (y - cy) ** 2 < r * r;
+}
+function collides(x, y, r = COLLIDE_R) {
+  for (const s of solids) {
+    if (s.shape === 'circle' ? Math.hypot(x - s.x, y - s.y) < r + s.r : circleRect(x, y, r, s)) return true;
+  }
+  for (const room of world.rooms) if (!doors[room.id] && circleRect(x, y, r, room.door)) return true;
+  return false;
+}
+function roomAt(x, y) {
+  for (const r of world.rooms) if (x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.h) return r;
+  return null;
+}
+function spawnPoint() {
+  const L = world.lobby;
+  for (let i = 0; i < 300; i++) {
+    const x = L.x + 120 + Math.random() * (L.w - 240), y = L.y + 90 + Math.random() * (L.h - 180);
+    if (!collides(x, y, COLLIDE_R + 20)) return [x, y];
+  }
+  return [L.x + L.w / 2, L.y + L.h / 2];
+}
+
+// How loud someone at (bx, by) is for a listener at (ax, ay), and whether walls muffle them.
+function hearing(ax, ay, bx, by) {
+  const ra = roomAt(ax, ay), rb = roomAt(bx, by);
+  const v = volumeAt(Math.hypot(ax - bx, ay - by));
+  if (ra === rb) return { vol: v, muffled: false };
+  for (const r of [ra, rb]) if (r && !doors[r.id]) return { vol: 0, muffled: true }; // closed door: private
+  return { vol: v * WALL_MUFFLE, muffled: true };
+}
+
+// ---------- Signaling (long-poll) ----------
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', body: JSON.stringify(body) });
+  return r.json();
+}
+const signal = (to, data) => post('/signal', { from: me.id, to, data });
+
+async function poll() {
+  while (true) {
+    try {
+      const r = await fetch('/poll?id=' + me.id);
+      if (r.status === 410) { alert('Disconnected from the room. Reload to rejoin.'); return; }
+      const { messages } = await r.json();
+      for (const m of messages) handle(m);
+    } catch { await new Promise(r => setTimeout(r, 1000)); }
+  }
+}
+
+function handle(m) {
+  if (m.type === 'peer-joined') connectTo(m.peer, false);
+  else if (m.type === 'peer-left') dropPeer(m.id);
+  else if (m.type === 'signal') {
+    const p = peers.get(m.from);
+    if (!p) return;
+    p.queue = p.queue.then(() => onSignal(p, m.data)).catch(console.warn); // keep order per peer
+  } else if (m.type === 'event') {
+    const p = peers.get(m.from);
+    const e = m.data && m.data.react;
+    if (p && (EMOJIS.includes(e) || SYSTEM_EMOJIS.includes(e))) p.reactions.push({ e, t: performance.now() });
+  } else if (m.type === 'door') {
+    doors[m.room] = m.open;
+    const mine = roomAt(me.x, me.y);
+    if (mine && mine.id === m.room) toast(`🚪 ${m.name} ${m.open ? 'opened' : 'closed'} the door`);
+  } else if (m.type === 'knock') {
+    const mine = roomAt(me.x, me.y);
+    if (mine && mine.id === m.room) { toast(`🚪 ${m.name} is knocking`); knockSound(); }
+  }
+}
+
+// ---------- WebRTC ----------
+function connectTo(info, isOfferer) {
+  if (peers.has(info.id)) return;
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  const p = { info, pc, x: 0, y: 0, hasPos: false, level: 0, vol: 0, reactions: [], queue: Promise.resolve() };
+  peers.set(info.id, p);
+
+  localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+  pc.onicecandidate = e => e.candidate && signal(info.id, { candidate: e.candidate });
+  pc.ontrack = e => attachTrack(p, e.track, e.streams[0]);
+  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') dropPeer(info.id); };
+
+  if (isOfferer) {
+    setupChannel(p, pc.createDataChannel('pos', { ordered: false, maxRetransmits: 0 }));
+    p.queue = p.queue.then(async () => {
+      await pc.setLocalDescription(await pc.createOffer());
+      signal(info.id, { sdp: pc.localDescription });
+    });
+  } else {
+    pc.ondatachannel = e => setupChannel(p, e.channel);
+  }
+}
+
+async function onSignal(p, data) {
+  if (data.nudge) return gotNudged(p);
+  if (data.sdp) {
+    await p.pc.setRemoteDescription(data.sdp);
+    if (data.sdp.type === 'offer') {
+      await p.pc.setLocalDescription(await p.pc.createAnswer());
+      signal(p.info.id, { sdp: p.pc.localDescription });
+    }
+  } else if (data.candidate) {
+    try { await p.pc.addIceCandidate(data.candidate); } catch (e) { console.warn(e); }
+  }
+}
+
+function setupChannel(p, dc) {
+  p.dc = dc;
+  dc.onopen = () => sendPos(true);
+  dc.onmessage = e => {
+    const { x, y, cam } = JSON.parse(e.data);
+    p.tx = x; p.ty = y; p.cam = !!cam;
+    if (!p.hasPos) { p.x = x; p.y = y; p.hasPos = true; }
+  };
+}
+
+function makeVideoEl(stream) {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.autoplay = true;
+  v.srcObject = stream; v.play().catch(() => {});
+  return v;
+}
+
+function attachTrack(p, track, stream) {
+  // A muted <video> element consumes the whole remote stream: it gives us frames to draw, and
+  // Chrome only flows remote WebRTC audio into Web Audio if a media element also consumes it.
+  if (!p.vid) p.vid = makeVideoEl(stream);
+  if (track.kind !== 'audio' || p.gain) return;
+  const src = ctx.createMediaStreamSource(new MediaStream([track]));
+  p.filter = ctx.createBiquadFilter(); p.filter.type = 'lowpass'; p.filter.frequency.value = 20000;
+  p.gain = ctx.createGain(); p.gain.gain.value = 0;
+  p.panner = ctx.createStereoPanner();
+  p.analyser = makeAnalyser(src);
+  src.connect(p.filter).connect(p.gain).connect(p.panner).connect(ctx.destination);
+}
+
+function dropPeer(id) {
+  const p = peers.get(id);
+  if (!p) return;
+  p.pc.close();
+  if (p.gain) p.gain.disconnect();
+  if (p.vid) p.vid.srcObject = null;
+  peers.delete(id);
+}
+
+function makeAnalyser(src) {
+  const a = ctx.createAnalyser(); a.fftSize = 512;
+  src.connect(a);
+  a.buf = new Float32Array(a.fftSize);
+  return a;
+}
+function levelOf(a) {
+  if (!a) return 0;
+  a.getFloatTimeDomainData(a.buf);
+  let s = 0; for (const v of a.buf) s += v * v;
+  return Math.min(1, Math.sqrt(s / a.buf.length) * 8);
+}
+
+// ---------- Reactions, nudges, doors ----------
+function react(e) {
+  me.reactions.push({ e, t: performance.now() });
+  post('/broadcast', { from: me.id, data: { react: e } });
+}
+
+function nudgeable(p) {
+  if (!p.hasPos) return false;
+  return Math.hypot(p.x - me.x, p.y - me.y) < NUDGE_RANGE && roomAt(p.x, p.y) === roomAt(me.x, me.y);
+}
+function nudge(p) {
+  const now = performance.now();
+  if (now - lastNudge < NUDGE_COOLDOWN) return;
+  lastNudge = now;
+  p.reactions.push({ e: '💥', t: now });
+  signal(p.info.id, { nudge: true });
+}
+function nudgeNearest() {
+  let best = null, bd = Infinity;
+  for (const p of peers.values()) {
+    const d = Math.hypot(p.x - me.x, p.y - me.y);
+    if (nudgeable(p) && d < bd) { best = p; bd = d; }
+  }
+  if (best) nudge(best); else toast('Nobody close enough to nudge');
+}
+function gotNudged(p) {
+  // Work out the push direction ourselves (away from them), and ignore nudges from across the room.
+  const d = Math.hypot(me.x - p.x, me.y - p.y);
+  if (!p.hasPos || d > NUDGE_RANGE + 120) return;
+  let ux = (me.x - p.x) / d, uy = (me.y - p.y) / d;
+  if (!isFinite(ux)) { const a = Math.random() * 6.28; ux = Math.cos(a); uy = Math.sin(a); }
+  me.vx = ux * NUDGE_SPEED; me.vy = uy * NUDGE_SPEED;
+  walkTarget = null;
+  react('😵');
+  toast(`💥 ${p.info.name} nudged you!`);
+}
+
+function doorNear() {
+  let best = null, bd = 120;
+  for (const r of world.rooms) {
+    const d = Math.hypot(r.door.x + r.door.w / 2 - me.x, r.door.y + r.door.h / 2 - me.y);
+    if (d < bd) { best = r; bd = d; }
+  }
+  return best;
+}
+function doorAction(r) {
+  const inside = roomAt(me.x, me.y) === r;
+  const occupied = [...peers.values()].some(p => p.hasPos && roomAt(p.x, p.y) === r);
+  if (doors[r.id] || inside || !occupied) {
+    const open = !doors[r.id];
+    if (!open && collides(me.x, me.y) === false && circleRect(me.x, me.y, COLLIDE_R, r.door)) {
+      return toast("Step out of the doorway first");
+    }
+    doors[r.id] = open;
+    post('/door', { from: me.id, room: r.id, open });
+  } else {
+    const now = performance.now();
+    if (now - lastKnock < 2000) return;
+    lastKnock = now;
+    post('/knock', { from: me.id, room: r.id });
+    knockSound();
+    toast(`You knocked on ${r.name}`);
+  }
+}
+function doorLabel(r) {
+  const inside = roomAt(me.x, me.y) === r;
+  const occupied = [...peers.values()].some(p => p.hasPos && roomAt(p.x, p.y) === r);
+  if (doors[r.id]) return 'close door';
+  return inside || !occupied ? 'open door' : 'knock';
+}
+
+function knockSound() {
+  if (!ctx) return;
+  for (const delay of [0, 0.18]) {
+    const o = ctx.createOscillator(), gn = ctx.createGain(), t = ctx.currentTime + delay;
+    o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(60, t + 0.12);
+    gn.gain.setValueAtTime(0.5, t); gn.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    o.connect(gn).connect(ctx.destination); o.start(t); o.stop(t + 0.16);
+  }
+}
+
+function toast(msg) {
+  const el = document.createElement('div'); el.className = 'toast'; el.textContent = msg;
+  document.getElementById('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 3300);
+}
+
+const emojiBar = document.getElementById('emojis');
+EMOJIS.forEach((e, i) => {
+  const b = document.createElement('button');
+  b.innerHTML = `${e}<kbd>${i + 1}</kbd>`; b.title = `React (${i + 1})`;
+  b.onclick = () => react(e);
+  emojiBar.appendChild(b);
+});
+emojiBar.insertAdjacentHTML('beforeend', '<span class="sep"></span>');
+const nudgeBtn = document.createElement('button');
+nudgeBtn.innerHTML = '👉<kbd>␣</kbd>'; nudgeBtn.title = 'Nudge the nearest person (Space)';
+nudgeBtn.onclick = nudgeNearest;
+emojiBar.appendChild(nudgeBtn);
+
+// ---------- Input ----------
+const KEYMAP = { ArrowUp:'u', KeyW:'u', ArrowDown:'d', KeyS:'d', ArrowLeft:'l', KeyA:'l', ArrowRight:'r', KeyD:'r' };
+addEventListener('keydown', e => {
+  if (!me.id || e.target.tagName === 'INPUT') return;
+  if (KEYMAP[e.code]) { keys.add(KEYMAP[e.code]); walkTarget = null; e.preventDefault(); return; }
+  if (e.repeat) return;
+  if (e.code === 'Space') { e.preventDefault(); nudgeNearest(); }
+  else if (e.code === 'KeyE') { const r = doorNear(); if (r) doorAction(r); }
+  else if (e.code === 'KeyM') toggleMute();
+  else if (e.code === 'KeyV') toggleCam();
+  else if (/^Digit[1-6]$/.test(e.code)) react(EMOJIS[+e.code.slice(5) - 1]);
+});
+addEventListener('keyup', e => KEYMAP[e.code] && keys.delete(KEYMAP[e.code]));
+addEventListener('blur', () => keys.clear());
+
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+cv.addEventListener('pointerdown', e => {
+  if (!me.id) return;
+  const wx = e.clientX + me.x - innerWidth / 2, wy = e.clientY + me.y - innerHeight / 2;
+  // clicked someone? nudge them if they're next to you, otherwise walk over
+  for (const p of peers.values()) {
+    if (p.hasPos && Math.hypot(wx - p.x, wy - p.y) < bubbleR(p) + 6) {
+      if (nudgeable(p)) return nudge(p);
+      walkTarget = { x: p.x, y: p.y }; return;
+    }
+  }
+  // clicked a door you're near?
+  const r = doorNear();
+  if (r && Math.hypot(wx - (r.door.x + r.door.w / 2), wy - (r.door.y + r.door.h / 2)) < 60) return doorAction(r);
+  walkTarget = { x: wx, y: wy, stuck: 0 };
+});
+
+const muteBtn = document.getElementById('mute');
+function toggleMute() {
+  const t = localStream.getAudioTracks()[0];
+  t.enabled = !t.enabled;
+  muteBtn.textContent = t.enabled ? '🎙 Mic on' : '🎙 Muted';
+  muteBtn.classList.toggle('off', !t.enabled);
+}
+muteBtn.onclick = toggleMute;
+
+const camBtn = document.getElementById('cam');
+function toggleCam() {
+  const t = localStream.getVideoTracks()[0];
+  if (!t) return;
+  t.enabled = me.cam = !t.enabled;
+  camBtn.textContent = me.cam ? '📷 Camera on' : '📷 Camera off';
+  camBtn.classList.toggle('off', !me.cam);
+  sendPos(true); // tell peers right away so they swap to your initial
+}
+camBtn.onclick = toggleCam;
+
+let lastSent = 0, lastSentX = 0, lastSentY = 0;
+function sendPos(force) {
+  const now = performance.now();
+  if (!force && (now - lastSent < 50 || (me.x === lastSentX && me.y === lastSentY))) return;
+  lastSent = now; lastSentX = me.x; lastSentY = me.y;
+  const msg = JSON.stringify({ x: me.x, y: me.y, cam: me.cam });
+  for (const p of peers.values()) if (p.dc && p.dc.readyState === 'open') p.dc.send(msg);
+}
+setInterval(() => me.id && sendPos(true), 1000); // heartbeat in case a packet was dropped
+
+// ---------- Movement ----------
+function moveBy(dx, dy) {
+  const stuck = collides(me.x, me.y); // e.g. a door closed on you: let you walk out
+  const nx = Math.max(COLLIDE_R, Math.min(world.w - COLLIDE_R, me.x + dx));
+  if (stuck || !collides(nx, me.y)) me.x = nx; else me.vx *= -0.35; // bounce off walls when nudged
+  const ny = Math.max(COLLIDE_R, Math.min(world.h - COLLIDE_R, me.y + dy));
+  if (stuck || !collides(me.x, ny)) me.y = ny; else me.vy *= -0.35;
+}
+
+// ---------- Render loop ----------
+function resize() {
+  const dpr = devicePixelRatio || 1;
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px';
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+const bubbleR = p => BUBBLE_MIN + (BUBBLE_MAX - BUBBLE_MIN) * p.vol;
+let last = performance.now(), lastRoom;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const ox = me.x, oy = me.y;
+
+  // walking: keys first, otherwise head for a clicked spot
+  let dx = (keys.has('r') - keys.has('l')), dy = (keys.has('d') - keys.has('u'));
+  if (!dx && !dy && walkTarget) {
+    const tx = walkTarget.x - me.x, ty = walkTarget.y - me.y, d = Math.hypot(tx, ty);
+    if (d < 8) walkTarget = null; else { dx = tx / d; dy = ty / d; }
+  }
+  if (dx || dy) {
+    const n = Math.hypot(dx, dy);
+    moveBy(dx / n * SPEED * dt, dy / n * SPEED * dt);
+  }
+  // sliding after a nudge
+  if (Math.abs(me.vx) + Math.abs(me.vy) > 5) {
+    moveBy(me.vx * dt, me.vy * dt);
+    const f = Math.exp(-FRICTION * dt); me.vx *= f; me.vy *= f;
+  } else me.vx = me.vy = 0;
+  if (walkTarget && (dx || dy) && Math.hypot(me.x - ox, me.y - oy) < 0.5) {
+    if ((walkTarget.stuck = (walkTarget.stuck || 0) + dt) > 0.3) walkTarget = null; // blocked by furniture
+  }
+  if (me.x !== ox || me.y !== oy) sendPos(false);
+
+  // smooth remote positions + update audio mix
+  me.level = me.level * 0.7 + levelOf(localAnalyser) * 0.3;
+  for (const p of peers.values()) {
+    if (p.hasPos) { p.x += (p.tx - p.x) * 0.25; p.y += (p.ty - p.y) * 0.25; }
+    const h = p.hasPos ? hearing(me.x, me.y, p.x, p.y) : { vol: 0, muffled: false };
+    p.vol = h.vol;
+    p.level = p.level * 0.7 + levelOf(p.analyser) * 0.3;
+    if (p.gain) {
+      const t = ctx.currentTime;
+      p.gain.gain.setTargetAtTime(p.vol, t, 0.08);
+      p.filter.frequency.setTargetAtTime(h.muffled ? 900 : 20000, t, 0.1);
+      p.panner.pan.setTargetAtTime(Math.max(-0.8, Math.min(0.8, (p.x - me.x) / 400)), t, 0.08);
+    }
+  }
+
+  const room = roomAt(me.x, me.y);
+  const roomKey = room ? room.id + doors[room.id] : 'lobby';
+  if (roomKey !== lastRoom) {
+    lastRoom = roomKey;
+    document.getElementById('where').innerHTML = room
+      ? `📍 ${esc(room.name)} <small>${doors[room.id] ? '· door open' : '· 🔒 private'}</small>`
+      : '📍 Lobby';
+  }
+
+  draw(now);
+  updateList();
+  requestAnimationFrame(frame);
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function rr(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function disc(x, y, r) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); }
+
+function drawFurniture(f) {
+  switch (f.kind) {
+    case 'rug':
+      g.fillStyle = f.color + '40'; rr(f.x, f.y, f.w, f.h, 14); g.fill();
+      g.strokeStyle = f.color + '80'; g.lineWidth = 3; rr(f.x + 9, f.y + 9, f.w - 18, f.h - 18, 9); g.stroke();
+      break;
+    case 'table':
+      g.fillStyle = '#d6c6b0';
+      for (let i = 0; i < f.seats; i++) {
+        const a = i / f.seats * Math.PI * 2 + f.x;
+        disc(f.x + Math.cos(a) * (f.r + 14), f.y + Math.sin(a) * (f.r + 14), 10); g.fill();
+      }
+      g.fillStyle = f.color; disc(f.x, f.y, f.r); g.fill();
+      g.strokeStyle = '#00000022'; g.lineWidth = 3; disc(f.x, f.y, f.r - 6); g.stroke();
+      break;
+    case 'hightable':
+      g.fillStyle = f.color; disc(f.x, f.y, f.r); g.fill();
+      g.fillStyle = '#ffffff40'; disc(f.x - 5, f.y - 5, f.r * 0.4); g.fill();
+      break;
+    case 'sofa': {
+      g.fillStyle = f.color; rr(f.x, f.y, f.w, f.h, 12); g.fill();
+      g.fillStyle = '#ffffff2a';
+      const horiz = f.w > f.h, n = 3;
+      for (let i = 0; i < n; i++) {
+        if (horiz) { rr(f.x + 8 + i * (f.w - 16) / n, f.y + 16, (f.w - 16) / n - 4, f.h - 22, 6); }
+        else { rr(f.x + 16, f.y + 8 + i * (f.h - 16) / n, f.w - 22, (f.h - 16) / n - 4, 6); }
+        g.fill();
+      }
+      break;
+    }
+    case 'armchair':
+      g.fillStyle = f.color; rr(f.x, f.y, f.w, f.h, 14); g.fill();
+      g.fillStyle = '#ffffff2a'; rr(f.x + 10, f.y + 12, f.w - 20, f.h - 18, 8); g.fill();
+      break;
+    case 'shelf': {
+      g.fillStyle = f.color; g.fillRect(f.x, f.y, f.w, f.h);
+      const horiz = f.w > f.h, len = horiz ? f.w : f.h;
+      for (let i = 6, k = 0; i < len - 10; i += 9 + (k % 3) * 2, k++) {
+        g.fillStyle = COLORS[(k * 7 + Math.round(f.x)) % COLORS.length];
+        if (horiz) g.fillRect(f.x + i, f.y + 4, 7, f.h - 8); else g.fillRect(f.x + 4, f.y + i, f.w - 8, 7);
+      }
+      break;
+    }
+    case 'plant':
+      g.fillStyle = '#c47a55'; disc(f.x, f.y, f.r * 0.75); g.fill();
+      g.fillStyle = '#5f9e6e';
+      for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2 + f.y; disc(f.x + Math.cos(a) * f.r * 0.55, f.y + Math.sin(a) * f.r * 0.55, f.r * 0.5); g.fill(); }
+      g.fillStyle = '#4c8a5b'; disc(f.x, f.y, f.r * 0.45); g.fill();
+      break;
+    case 'bar':
+      g.fillStyle = '#d6c6b0';
+      for (let x = f.x + 24; x < f.x + f.w - 10; x += 52) { disc(x, f.y + f.h + 20, 11); g.fill(); }
+      g.fillStyle = f.color; rr(f.x, f.y, f.w, f.h, 8); g.fill();
+      g.fillStyle = '#ffffff25'; rr(f.x + 6, f.y + 6, f.w - 12, 10, 4); g.fill();
+      g.fillStyle = '#fff'; g.font = '600 12px -apple-system, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('BAR', f.x + f.w / 2, f.y + f.h / 2 + 5);
+      break;
+  }
+}
+
+function draw(now) {
+  const W = innerWidth, H = innerHeight, T = world.wall;
+  const cx = me.x - W / 2, cy = me.y - H / 2; // camera follows you
+  const myRoom = roomAt(me.x, me.y);
+  g.fillStyle = '#e2ddd3'; g.fillRect(0, 0, W, H);
+  g.save(); g.translate(-cx, -cy);
+
+  // floors
+  g.fillStyle = '#f6f3ee'; g.fillRect(0, 0, world.w, world.h);
+  g.strokeStyle = '#00000008'; g.lineWidth = 1;
+  for (let x = 0; x <= world.w; x += 80) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, world.h); g.stroke(); }
+  for (let y = 0; y <= world.h; y += 80) { g.beginPath(); g.moveTo(0, y); g.lineTo(world.w, y); g.stroke(); }
+  for (const r of world.rooms) { g.fillStyle = r.floor; g.fillRect(r.x, r.y, r.w, r.h); }
+
+  // furniture: rugs underneath everything else
+  const all = [...world.lobby.furniture, ...world.rooms.flatMap(r => r.furniture)];
+  all.filter(f => f.kind === 'rug').forEach(drawFurniture);
+  all.filter(f => f.kind !== 'rug').forEach(drawFurniture);
+
+  // walls, doors, names
+  for (const r of world.rooms) {
+    const d = r.door, open = doors[r.id];
+    g.fillStyle = '#415a5f';
+    for (const s of solids) if (s.shape === 'rect' && !s.kind && s.x >= r.x && s.x < r.x + r.w && s.y >= r.y && s.y < r.y + r.h) g.fillRect(s.x, s.y, s.w, s.h);
+    if (open) {
+      g.fillStyle = '#ffffff'; g.fillRect(d.x, d.y + 4, d.w, d.h - 8); // threshold
+    } else {
+      g.fillStyle = '#b98b5e'; g.fillRect(d.x, d.y - 2, d.w, d.h + 4);
+      g.fillStyle = '#e8c96b'; disc(d.x + d.w - 14, d.y + d.h / 2, 4); g.fill();
+    }
+    const labelY = r.y === 0 ? r.y + T + 22 : r.y + r.h - T - 20;
+    g.fillStyle = '#2b3437aa'; g.font = '600 14px -apple-system, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText((open ? '' : '🔒 ') + r.name, r.x + r.w / 2, labelY);
+  }
+
+  // closed rooms you're not in are dimmed: you can see in, but can't hear
+  for (const r of world.rooms) if (!doors[r.id] && r !== myRoom) {
+    g.fillStyle = '#2b343722'; g.fillRect(r.x, r.y, r.w, r.h);
+  }
+  // and if you're in a closed room, the outside is dimmed
+  if (myRoom && !doors[myRoom.id]) {
+    g.fillStyle = '#2b34371a';
+    g.fillRect(0, 0, world.w, myRoom.y); g.fillRect(0, myRoom.y + myRoom.h, world.w, world.h);
+    g.fillRect(0, myRoom.y, myRoom.x, myRoom.h); g.fillRect(myRoom.x + myRoom.w, myRoom.y, world.w, myRoom.h);
+  }
+
+  // hearing range around you
+  const grad = g.createRadialGradient(me.x, me.y, NEAR * 0.5, me.x, me.y, MAX_HEAR);
+  grad.addColorStop(0, me.color + '26'); grad.addColorStop(1, me.color + '00');
+  g.fillStyle = grad; disc(me.x, me.y, MAX_HEAR); g.fill();
+
+  // lines to people you can hear
+  for (const p of peers.values()) if (p.hasPos && p.vol > 0.02) {
+    g.strokeStyle = `rgba(43,52,55,${p.vol * 0.35})`; g.lineWidth = 1 + p.vol * 2;
+    g.beginPath(); g.moveTo(me.x, me.y); g.lineTo(p.x, p.y); g.stroke();
+  }
+
+  // people: far first so nearby faces sit on top
+  const drawOrder = [...peers.values()].filter(p => p.hasPos).sort((a, b) => a.vol - b.vol);
+  for (const p of drawOrder) {
+    const r = bubbleR(p);
+    avatar(p.x, p.y, r, p.info.color, p.info.name, p.level, 0.4 + p.vol * 0.6, p.cam && p.vid, false);
+    drawReactions(p.reactions, p.x, p.y, r, now);
+    if (nudgeable(p)) { g.strokeStyle = '#2b343755'; g.setLineDash([4, 5]); g.lineWidth = 2; disc(p.x, p.y, r + 8); g.stroke(); g.setLineDash([]); }
+  }
+  const spin = Math.min(1, Math.hypot(me.vx, me.vy) / NUDGE_SPEED);
+  g.save(); g.translate(me.x, me.y); g.rotate(spin * now / 60); g.translate(-me.x, -me.y);
+  avatar(me.x, me.y, BUBBLE_ME, me.color, me.name + ' (you)', me.level, 1, me.cam && me.vid, true);
+  g.restore();
+  drawReactions(me.reactions, me.x, me.y, BUBBLE_ME, now);
+
+  // door prompt
+  const near = doorNear();
+  if (near) {
+    const d = near.door, label = `E · ${doorLabel(near)}`;
+    g.font = '600 12px -apple-system, sans-serif';
+    const w = g.measureText(label).width + 18, bx = d.x + d.w / 2, by = d.y + d.h / 2;
+    g.fillStyle = '#2b3437e6'; rr(bx - w / 2, by - 13, w, 26, 13); g.fill();
+    g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, bx, by + 1);
+  }
+  g.restore();
+}
+
+function drawReactions(list, x, y, r, now) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const age = (now - list[i].t) / 1000;
+    if (age > 2.4) { list.splice(i, 1); continue; }
+    g.globalAlpha = Math.min(1, (2.4 - age) * 2);
+    g.font = `${28 + Math.min(age * 30, 8)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(list[i].e, x + Math.sin(age * 5 + i) * 8, y - r - 18 - age * 40);
+  }
+  g.globalAlpha = 1;
+}
+
+function avatar(x, y, r, color, name, level, alpha, vid, mirror) {
+  g.globalAlpha = alpha;
+  if (level > 0.05) { // speaking ring
+    g.strokeStyle = color; g.lineWidth = 3;
+    disc(x, y, r + 4 + level * 10); g.stroke();
+  }
+  g.fillStyle = color; disc(x, y, r); g.fill();
+  if (vid && vid.readyState >= 2 && vid.videoWidth) {
+    // centre-crop the frame to a square and clip it to the circle
+    const vw = vid.videoWidth, vh = vid.videoHeight, s = Math.min(vw, vh);
+    g.save();
+    disc(x, y, r - 2); g.clip();
+    g.translate(x, y); if (mirror) g.scale(-1, 1);
+    g.drawImage(vid, (vw - s) / 2, (vh - s) / 2, s, s, -r, -r, r * 2, r * 2);
+    g.restore();
+  } else {
+    g.fillStyle = '#fff'; g.font = `600 ${Math.round(r * 0.6)}px -apple-system, sans-serif`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(name.replace(' (you)', '').slice(0, 1).toUpperCase(), x, y + 1);
+  }
+  g.fillStyle = '#2b3437'; g.font = '12px -apple-system, sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(name, x, y + r + 14);
+  g.globalAlpha = 1;
+}
+
+const listEl = document.getElementById('list');
+let lastList = 0;
+function updateList() {
+  const now = performance.now();
+  if (now - lastList < 200) return; lastList = now;
+  const rows = [...peers.values()].filter(p => p.hasPos).sort((a, b) => b.vol - a.vol);
+  listEl.innerHTML = rows.length ? '' : '<div class="hint">Nobody else here yet. Share the link!</div>';
+  for (const p of rows) {
+    const r = document.createElement('div'); r.className = 'row';
+    r.innerHTML = `<span class="dot"></span><span class="nm"></span><span class="bar"><i></i></span>`;
+    r.querySelector('.dot').style.background = p.info.color;
+    const room = roomAt(p.x, p.y);
+    r.querySelector('.nm').textContent = p.info.name + (room && !doors[room.id] && room !== roomAt(me.x, me.y) ? ' 🔒' : '');
+    r.querySelector('i').style.width = Math.round(p.vol * 100) + '%';
+    listEl.appendChild(r);
+  }
+}
+</script>
+</body>
+</html>
