@@ -125,10 +125,40 @@ COLORS.forEach((c, i) => {
 });
 document.getElementById('name').value = localStorage.getItem('pc-name') || '';
 
+const errEl = document.getElementById('err');
+const goBtn = document.querySelector('#join .go');
+let joining = false;
+
 document.getElementById('joinForm').onsubmit = async (e) => {
   e.preventDefault();
+  if (joining) return;
+  joining = true;
+  errEl.textContent = '';
+  goBtn.disabled = true; goBtn.textContent = 'Joining…';
+  // Start the audio engine right now, while we still have the tap. iPhones refuse to start it
+  // after the camera/mic prompt, and waiting on it then hangs forever.
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume().catch(() => {});
+  try {
+    await join();
+  } catch (err) {
+    console.error(err);
+    errEl.textContent = err.userMessage || `Couldn't join: ${err.message || err}`;
+    goBtn.disabled = false; goBtn.textContent = 'Join the room';
+    joining = false;
+  }
+};
+
+function userError(msg) { const e = new Error(msg); e.userMessage = msg; return e; }
+
+async function join() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw userError(window.isSecureContext
+      ? "This browser can't use your camera or mic. If you opened the link inside another app (Instagram, Messenger, WhatsApp…), open it in Safari or Chrome instead."
+      : 'Camera and mic only work over https. Check the link starts with https://');
+  }
   me.name = document.getElementById('name').value.trim() || 'Guest';
-  localStorage.setItem('pc-name', me.name);
+  try { localStorage.setItem('pc-name', me.name); } catch {}
   const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
   // Small square video keeps a many-person mesh affordable; it's shown in a circle anyway.
   const video = { width: { ideal: 240 }, height: { ideal: 240 }, frameRate: { ideal: 15, max: 20 }, facingMode: 'user' };
@@ -136,19 +166,24 @@ document.getElementById('joinForm').onsubmit = async (e) => {
     localStream = await navigator.mediaDevices.getUserMedia({ audio, video });
   } catch {
     try { localStream = await navigator.mediaDevices.getUserMedia({ audio }); } // no camera: join audio-only
-    catch {
-      document.getElementById('err').textContent = 'Microphone access is needed to join.';
-      return;
+    catch (err) {
+      throw userError(err && err.name === 'NotAllowedError'
+        ? 'Microphone access was blocked. Allow it in your browser settings for this site, then reload.'
+        : 'Microphone access is needed to join.');
     }
   }
-  ctx = new (window.AudioContext || window.webkitAudioContext)();
-  await ctx.resume();
+  ctx.resume().catch(() => {});
   localAnalyser = makeAnalyser(ctx.createMediaStreamSource(new MediaStream(localStream.getAudioTracks())));
   me.vid = makeVideoEl(new MediaStream(localStream.getVideoTracks()));
   me.cam = localStream.getVideoTracks().length > 0;
   if (!me.cam) camBtn.style.display = 'none';
 
-  const res = await post('/join', { name: me.name, color: me.color });
+  // the free host sleeps when idle; let people know why the first join can be slow
+  const slow = setTimeout(() => { goBtn.textContent = 'Waking up the server…'; }, 4000);
+  let res;
+  try { res = await post('/join', { name: me.name, color: me.color }); }
+  catch { throw userError("Couldn't reach the server. Check your connection and try again."); }
+  finally { clearTimeout(slow); }
   me.id = res.id;
   world = res.world; doors = res.doors;
   buildSolids();
@@ -161,7 +196,23 @@ document.getElementById('joinForm').onsubmit = async (e) => {
   document.getElementById('help').style.display = 'block';
   poll();
   requestAnimationFrame(frame);
-};
+}
+
+// Phones can pause audio (a call, the screen locking); any tap brings it back.
+addEventListener('pointerdown', () => { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); });
+
+// Surface unexpected errors instead of failing silently.
+addEventListener('error', e => report(e.message));
+addEventListener('unhandledrejection', e => report(e.reason && (e.reason.message || e.reason)));
+function report(msg) {
+  if (!msg) return;
+  if (me.id) toast('⚠️ ' + msg); else errEl.textContent = 'Something went wrong: ' + msg;
+}
+
+// Older iPhones (iOS 15 and earlier) lack roundRect; fall back to plain rectangles.
+if (!CanvasRenderingContext2D.prototype.roundRect) {
+  CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h) { this.rect(x, y, w, h); };
+}
 
 window.addEventListener('pagehide', () => {
   if (me.id) navigator.sendBeacon('/leave', JSON.stringify({ from: me.id }));
@@ -308,6 +359,10 @@ function setupChannel(p, dc) {
 function makeVideoEl(stream) {
   const v = document.createElement('video');
   v.muted = true; v.playsInline = true; v.autoplay = true;
+  v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+  // Safari only decodes frames for videos that are in the page, so park them off-screen.
+  v.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  document.body.appendChild(v);
   v.srcObject = stream; v.play().catch(() => {});
   return v;
 }
@@ -330,7 +385,7 @@ function dropPeer(id) {
   if (!p) return;
   p.pc.close();
   if (p.gain) p.gain.disconnect();
-  if (p.vid) p.vid.srcObject = null;
+  if (p.vid) { p.vid.srcObject = null; p.vid.remove(); }
   peers.delete(id);
 }
 
