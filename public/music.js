@@ -24,7 +24,7 @@ const Music = (() => {
   const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
   const pick = a => a[Math.floor(Math.random() * a.length)];
 
-  function label() { btn.textContent = enabled ? '🎵 Music on' : '🎵 Music off'; btn.classList.toggle('off', !enabled); }
+  function label() { if (!btn) return; btn.textContent = enabled ? '🎵 Music on' : '🎵 Music off'; btn.classList.toggle('off', !enabled); }
   label();
 
   function init(audioCtx, world) {
@@ -73,7 +73,7 @@ const Music = (() => {
     label();
     if (me.id) toast(enabled ? '🎵 Music on' : '🎵 Music off');
   }
-  btn.onclick = toggle;
+  if (btn) btn.onclick = toggle;
 
   // ---- the sequencer: a few notes ahead of time, sixteenth by sixteenth ----
   function schedule() {

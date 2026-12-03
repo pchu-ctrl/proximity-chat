@@ -34,7 +34,7 @@ function setMyTheme(key) {
   if (!THEMES[key]) key = 'toy';
   myTheme = key;
   try { localStorage.setItem('pc-theme', key); } catch {}
-  document.getElementById('style').textContent = '🎨 ' + THEMES[key].title;
+  const sb = document.getElementById('style'); if (sb) sb.textContent = '🎨 ' + THEMES[key].title;
 }
 function cycleTheme() {
   const i = THEME_ORDER.indexOf(myTheme);
@@ -44,7 +44,7 @@ function cycleTheme() {
   if (r && r.style) toast(`🎨 Your style: ${THEMES[next].title}. You'll see it in the lobby; ${r.name} has its own look.`);
   else { startFade(); applyTheme(next); if (me.id) toast(`🎨 Style: ${THEMES[next].title}  (${THEME_ORDER.indexOf(next) + 1} of ${THEME_ORDER.length})`); }
 }
-document.getElementById('style').onclick = cycleTheme;
+const _styleBtn = document.getElementById('style'); if (_styleBtn) _styleBtn.onclick = cycleTheme;
 
 // cross-fade: keep a copy of the last frame and fade it out over the new look
 const fadeCv = document.createElement('canvas');
@@ -523,9 +523,8 @@ function draw(now, dt = 0.016) {
 function minimapBox() {
   const small = innerWidth < 760;
   const w = small ? 132 : 220, h = Math.round(w * world.h / world.w);
-  // on phones it sits above the emoji bar so the two don't collide; with a joystick it moves left
-  if (TOUCH) return { x: 12, y: innerHeight - h - 78, w, h, s: w / world.w };
-  return { x: innerWidth - w - 12, y: innerHeight - h - (small ? 78 : 14), w, h, s: w / world.w };
+  if (TOUCH) return { x: 12, y: innerHeight - h - 16, w, h, s: w / world.w }; // the joystick has the right corner
+  return { x: innerWidth - w - 12, y: innerHeight - h - 14, w, h, s: w / world.w };
 }
 
 function drawMinimap(now) {

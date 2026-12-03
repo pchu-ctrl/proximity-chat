@@ -38,25 +38,21 @@
   .row .bar { width:60px; height:6px; background:var(--btn); border-radius:3px; overflow:hidden; }
   .row .bar i { display:block; height:100%; background:var(--ink); }
   .hint { color:var(--muted); }
-  #emojis { bottom:14px; left:50%; transform:translateX(-50%); padding:6px; gap:2px; }
-  #emojis button { border:0; background:none; font-size:24px; padding:4px 8px; border-radius:8px; cursor:pointer; position:relative; }
-  #emojis button:hover { background:var(--btn); }
-  #emojis button kbd { position:absolute; right:2px; bottom:0; font:10px sans-serif; color:var(--muted); }
-  #emojis .sep { width:1px; background:#0001; margin:4px 4px; }
   #help { bottom:14px; left:12px; padding:10px 14px; font-size:12px; color:var(--muted); line-height:1.7; }
   #help b { color:var(--ink); font-weight:600; }
-  #toasts { position:fixed; bottom:84px; left:50%; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; pointer-events:none; z-index:5; }
+  #toasts { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:6px; pointer-events:none; z-index:5; }
   .toast { background:var(--ink); color:var(--bg); padding:8px 14px; border-radius:20px; box-shadow:0 4px 16px #0003;
     animation: toast 3.2s ease forwards; white-space:nowrap; }
   @keyframes toast { 0%{opacity:0; transform:translateY(8px)} 8%,80%{opacity:1; transform:none} 100%{opacity:0} }
   /* joystick (touch screens only) */
-  #stick { position:fixed; right:16px; bottom:84px; width:124px; height:124px; border-radius:50%; display:none; z-index:4;
+  #stick { position:fixed; right:16px; bottom:20px; width:124px; height:124px; border-radius:50%; display:none; z-index:4;
     background:var(--panel); box-shadow:0 4px 20px #0002, inset 0 0 0 2px #0001; touch-action:none; }
   #stick .knob { position:absolute; left:50%; top:50%; width:54px; height:54px; margin:-27px 0 0 -27px; border-radius:50%;
     background:var(--accent); box-shadow:0 3px 8px #0003; pointer-events:none; transition:transform .12s ease-out; }
   #stick.held .knob { transition:none; }
   body.touch #stick { display:block; }
   body.touch #help { display:none !important; }
+  body.touch #toasts { bottom:160px; } /* above the joystick and minimap */
   /* shuffleboard scoreboard */
   #sb { left:50%; transform:translateX(-50%); padding:10px 14px; text-align:center; width:max-content; max-width:calc(100vw - 24px); z-index:3; }
   #sb .score { display:flex; gap:10px; justify-content:center; align-items:center; font-weight:700; margin:2px 0 4px; }
@@ -68,8 +64,6 @@
   #sb button.quiet { background:var(--btn); color:var(--ink); }
   @media (max-width: 760px) {
     #nearby, #help { display:none !important; }
-    #emojis button { font-size:22px; padding:4px 6px; }
-    #emojis kbd { display:none; }
   }
 </style>
 </head>
@@ -87,19 +81,13 @@
 <div id="hud" class="panel">
   <button id="mute">🎙 Mic on</button>
   <button id="cam">📷 Camera on</button>
-  <button id="music">🎵 Music on</button>
-  <button id="style" title="Try a different look (T)">🎨 Style</button>
-  <span id="where"></span>
 </div>
 <div id="nearby" class="panel"><h3>Who you can hear</h3><div id="list"></div></div>
-<div id="emojis" class="panel"></div>
 <div id="help" class="panel">
   <b>Move</b> arrows / WASD / click the floor<br>
-  <b>Sprint</b> hold Shift (stamina recharges)<br>
   <b>Nudge</b> Space, or click someone next to you<br>
   <b>Door</b> E near a door, or click it<br>
-  <b>React</b> 1–6 · <b>Mute</b> M · <b>Camera</b> V<br>
-  <b>Music</b> N · <b>Style</b> T<br>
+  <b>Mute</b> M · <b>Camera</b> V · <b>Music</b> N<br>
   <b>Map</b> click the minimap to walk there<br>
   <b>Shuffleboard</b> &amp; <b>pool</b>: pull back and let go
 </div>
@@ -231,7 +219,7 @@ async function join() {
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
   document.getElementById('join').style.display = 'none';
-  for (const id of ['hud', 'emojis', 'nearby', 'help']) document.getElementById(id).style.display = 'flex';
+  for (const id of ['hud', 'nearby', 'help']) document.getElementById(id).style.display = 'flex';
   document.getElementById('nearby').style.display = 'block';
   document.getElementById('help').style.display = 'block';
   poll();
@@ -608,37 +596,18 @@ function toast(msg) {
   setTimeout(() => el.remove(), 3300);
 }
 
-const emojiBar = document.getElementById('emojis');
-EMOJIS.forEach((e, i) => {
-  const b = document.createElement('button');
-  b.innerHTML = `${e}<kbd>${i + 1}</kbd>`; b.title = `React (${i + 1})`;
-  b.onclick = () => react(e);
-  emojiBar.appendChild(b);
-});
-emojiBar.insertAdjacentHTML('beforeend', '<span class="sep"></span>');
-const nudgeBtn = document.createElement('button');
-nudgeBtn.innerHTML = '👉<kbd>␣</kbd>'; nudgeBtn.title = 'Nudge the nearest person (Space)';
-nudgeBtn.onclick = nudgeNearest;
-emojiBar.appendChild(nudgeBtn);
-const runBtn = document.createElement('button');
-runBtn.innerHTML = '🏃<kbd>⇧</kbd>'; runBtn.title = 'Sprint (hold Shift)';
-runBtn.onclick = () => { sprintBurstUntil = performance.now() + 1200; };
-emojiBar.appendChild(runBtn);
 
 // ---------- Input ----------
 const KEYMAP = { ArrowUp:'u', KeyW:'u', ArrowDown:'d', KeyS:'d', ArrowLeft:'l', KeyA:'l', ArrowRight:'r', KeyD:'r' };
 addEventListener('keydown', e => {
   if (!me.id || e.target.tagName === 'INPUT') return;
   if (KEYMAP[e.code]) { keys.add(KEYMAP[e.code]); walkTarget = null; e.preventDefault(); return; }
-  if (e.key === 'Shift') { keys.add('shift'); return; }
   if (e.repeat) return;
   if (e.code === 'Space') { e.preventDefault(); nudgeNearest(); }
   else if (e.code === 'KeyE') { const r = doorNear(); if (r) doorAction(r); }
   else if (e.code === 'KeyM') toggleMute();
   else if (e.code === 'KeyV') toggleCam();
-  else if (e.code === 'KeyT') cycleTheme();
   else if (e.code === 'KeyN') Music.toggle();
-  else if (/^Digit[1-6]$/.test(e.code)) react(EMOJIS[+e.code.slice(5) - 1]);
 });
 addEventListener('keyup', e => {
   if (KEYMAP[e.code]) keys.delete(KEYMAP[e.code]);
@@ -823,15 +792,6 @@ function frame(now) {
       p.filter.frequency.setTargetAtTime(h.muffled ? 900 : 20000, t, 0.1);
       p.panner.pan.setTargetAtTime(Math.max(-0.8, Math.min(0.8, (p.x - me.x) / 400)), t, 0.08);
     }
-  }
-
-  const room = roomAt(me.x, me.y);
-  const roomKey = room ? room.id + doors[room.id] : 'lobby';
-  if (roomKey !== lastRoom) {
-    lastRoom = roomKey;
-    document.getElementById('where').innerHTML = room
-      ? `📍 ${esc(room.name)} <small>${doors[room.id] ? '· door open' : '· 🔒 private'} · 🎵 ${Music.styleLabel(room.id)}</small>`
-      : '📍 Lobby';
   }
 
   Music.update(me.x, me.y);

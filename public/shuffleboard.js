@@ -107,10 +107,8 @@ const Shuffle = (() => {
   // ---------- helpers ----------
   const mySeat = () => state ? state.seats.indexOf(me.id) : -1;
   const throwSpot = () => ({ x: table.x + C.START, y: table.y + C.W / 2 });
-  function nearTable(r) {
-    if (!table) return false;
-    return roomAt(me.x, me.y) === room || Math.hypot(me.x - (table.x + table.w / 2), me.y - (table.y + table.h / 2)) < r;
-  }
+  // only people in the Game Room itself (not just the other side of its wall) see the game
+  function nearTable() { return !!table && roomAt(me.x, me.y) === room; }
   const canThrow = () => state && table && !anim && (state.phase === 'playing' || state.phase === 'scored')
     && state.seats[state.turn] === me.id;
   const onScreen = (x, y, z) => { const p = P(x, y, z); return toScreen(p.x, p.y); };

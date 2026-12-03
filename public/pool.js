@@ -117,7 +117,8 @@ const Pool = (() => {
     const dx = Math.max(table.x - me.x, 0, me.x - table.x - table.w), dy = Math.max(table.y - me.y, 0, me.y - table.y - table.h);
     return Math.hypot(dx, dy);
   }
-  function near(r) { return !!table && (roomAt(me.x, me.y) === room || distToTable() < r); }
+  // only people in the Pool Hall itself (not just the other side of its wall) see the game
+  function near() { return !!table && roomAt(me.x, me.y) === room; }
   const myTurn = () => state && table && !anim && state.phase === 'playing' && state.seats[state.turn] === me.id;
   const cue = () => (anim ? anim.balls : state.balls).find(b => b.n === 0);
   const REACH = 150; // how close you need to stand to take a shot
