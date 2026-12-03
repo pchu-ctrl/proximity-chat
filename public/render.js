@@ -10,6 +10,11 @@ const CAM_H = 1000;   // lower = stronger 3D
 const WALL_H = 64, DOOR_H = 54, PERSON_Z = 18;
 let theme = THEMES.toy;
 let camX = 0, camY = 0, viewW = 0, viewH = 0;
+// The camera normally sits on you. At the shuffleboard it eases over (and on small screens zooms
+// out) so the whole table fits. viewZ is the zoom, viewOX/viewOY how far the camera is shifted.
+let viewZ = 1, viewOX = 0, viewOY = 0;
+const toWorld = (sx, sy) => ({ x: camX + (sx - innerWidth / 2) / viewZ, y: camY + (sy - innerHeight / 2) / viewZ });
+const toScreen = (x, y) => ({ x: (x - camX) * viewZ + innerWidth / 2, y: (y - camY) * viewZ + innerHeight / 2 });
 const dust = [];
 let lastMeX = 0, lastMeY = 0;
 
@@ -183,6 +188,7 @@ function drawItem(f) {
       g.shadowBlur = 0;
       break;
     }
+    case 'shuffleboard': Shuffle.draw(f); break;
     case 'bar': {
       for (let x = f.x + 24; x < f.x + f.w - 10; x += 52) cyl(x, f.y + f.h + 20, 11, 0, 28, T.chair);
       const c = T.bar, p = box(f.x, f.y, f.w, f.h, 0, 46, c, null, 8);
@@ -363,11 +369,15 @@ function drawReactions(list, x, y, r, now) {
 }
 
 // ---------- One frame ----------
-function draw(now) {
-  viewW = innerWidth; viewH = innerHeight; camX = me.x; camY = me.y;
+function draw(now, dt = 0.016) {
+  const want = Shuffle.view() || { x: me.x, y: me.y, z: 1 }, ease = 1 - Math.exp(-dt * 5);
+  viewOX += (want.x - me.x - viewOX) * ease; viewOY += (want.y - me.y - viewOY) * ease;
+  viewZ += (want.z - viewZ) * ease;
+  if (Math.abs(viewZ - 1) < 0.002 && !Shuffle.view()) viewZ = 1;
+  viewW = innerWidth / viewZ; viewH = innerHeight / viewZ; camX = me.x + viewOX; camY = me.y + viewOY;
   const T = theme, myRoom = roomAt(me.x, me.y);
-  g.fillStyle = T.outside; g.fillRect(0, 0, viewW, viewH);
-  g.save(); g.translate(viewW / 2 - camX, viewH / 2 - camY);
+  g.fillStyle = T.outside; g.fillRect(0, 0, innerWidth, innerHeight);
+  g.save(); g.translate(innerWidth / 2, innerHeight / 2); g.scale(viewZ, viewZ); g.translate(-camX, -camY);
 
   spawnDust();
   drawFloor(now);
@@ -404,7 +414,7 @@ function draw(now) {
   for (const p of peers.values()) {
     if (!p.hasPos || !inView(p.x - 60, p.y - 60, p.x + 60, p.y + 60)) continue;
     items.push({ d: Math.hypot(p.x - camX, p.y - camY), f: () => {
-      drawn.set(p, avatar(p.x, p.y, bubbleR(p), p.info.color, p.info.name, p.level, 0.4 + p.vol * 0.6, p.cam && p.vid, false));
+      drawn.set(p, avatar(p.x, p.y, bubbleR(p), p.info.color, p.info.name + linkNote(p), p.level, 0.4 + p.vol * 0.6, p.cam && p.vid, false));
     } });
   }
   items.sort((a, b) => b.d - a.d);
@@ -454,7 +464,8 @@ function draw(now) {
 function minimapBox() {
   const small = innerWidth < 760;
   const w = small ? 132 : 220, h = Math.round(w * world.h / world.w);
-  // on phones it sits above the emoji bar so the two don't collide
+  // on phones it sits above the emoji bar so the two don't collide; with a joystick it moves left
+  if (TOUCH) return { x: 12, y: innerHeight - h - 78, w, h, s: w / world.w };
   return { x: innerWidth - w - 12, y: innerHeight - h - (small ? 78 : 14), w, h, s: w / world.w };
 }
 
@@ -484,9 +495,14 @@ function drawMinimap(now) {
     }
   }
 
+  // the shuffleboard table
+  for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'shuffleboard') {
+    g.fillStyle = 'rgba(255,214,150,0.75)'; g.fillRect(X(f.x), Y(f.y), f.w * s, Math.max(2, f.h * s));
+  }
+
   // the part of the space your screen is showing
   g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 1;
-  g.strokeRect(X(me.x - innerWidth / 2) + 0.5, Y(me.y - innerHeight / 2) + 0.5, innerWidth * s, innerHeight * s);
+  g.strokeRect(X(camX - viewW / 2) + 0.5, Y(camY - viewH / 2) + 0.5, viewW * s, viewH * s);
 
   // everyone else: coloured dots, a ring when they're talking
   for (const p of peers.values()) {

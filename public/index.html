@@ -49,6 +49,23 @@
   .toast { background:var(--ink); color:var(--bg); padding:8px 14px; border-radius:20px; box-shadow:0 4px 16px #0003;
     animation: toast 3.2s ease forwards; white-space:nowrap; }
   @keyframes toast { 0%{opacity:0; transform:translateY(8px)} 8%,80%{opacity:1; transform:none} 100%{opacity:0} }
+  /* joystick (touch screens only) */
+  #stick { position:fixed; right:16px; bottom:84px; width:124px; height:124px; border-radius:50%; display:none; z-index:4;
+    background:var(--panel); box-shadow:0 4px 20px #0002, inset 0 0 0 2px #0001; touch-action:none; }
+  #stick .knob { position:absolute; left:50%; top:50%; width:54px; height:54px; margin:-27px 0 0 -27px; border-radius:50%;
+    background:var(--accent); box-shadow:0 3px 8px #0003; pointer-events:none; transition:transform .12s ease-out; }
+  #stick.held .knob { transition:none; }
+  body.touch #stick { display:block; }
+  body.touch #help { display:none !important; }
+  /* shuffleboard scoreboard */
+  #sb { left:50%; transform:translateX(-50%); padding:10px 14px; text-align:center; width:max-content; max-width:calc(100vw - 24px); z-index:3; }
+  #sb .score { display:flex; gap:10px; justify-content:center; align-items:center; font-weight:700; margin:2px 0 4px; }
+  #sb .chip { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:20px; background:var(--btn); }
+  #sb .chip.turn { box-shadow:0 0 0 2px var(--ink); }
+  #sb .chip i { width:12px; height:12px; border-radius:50%; display:inline-block; }
+  #sb .msg { color:var(--muted); font-size:13px; }
+  #sb button { border:0; background:var(--ink); color:var(--bg); padding:5px 12px; border-radius:8px; cursor:pointer; margin:6px 3px 0; font-weight:600; }
+  #sb button.quiet { background:var(--btn); color:var(--ink); }
   @media (max-width: 760px) {
     #nearby, #help { display:none !important; }
     #emojis button { font-size:22px; padding:4px 6px; }
@@ -83,8 +100,11 @@
   <b>Door</b> E near a door, or click it<br>
   <b>React</b> 1–6 · <b>Mute</b> M · <b>Camera</b> V<br>
   <b>Music</b> N · <b>Style</b> T<br>
-  <b>Map</b> click the minimap to walk there
+  <b>Map</b> click the minimap to walk there<br>
+  <b>Shuffleboard</b> in the Game Room: pull back and let go
 </div>
+<div id="sb" class="panel"></div>
+<div id="stick"><div class="knob"></div></div>
 <div id="toasts"></div>
 <canvas id="c"></canvas>
 
@@ -126,6 +146,10 @@ let world, doors = {}, solids = [];
 let localStream, ctx, localAnalyser;
 const keys = new Set();
 let walkTarget = null, lastNudge = 0, lastKnock = 0;
+let ICE = [{ urls: 'stun:stun.l.google.com:19302' }];
+let joy = null; // joystick direction while it's held: { x, y } with length up to 1
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+if (TOUCH) document.body.classList.add('touch');
 
 // ---------- Join screen ----------
 const sw = document.getElementById('swatches');
@@ -198,8 +222,10 @@ async function join() {
   finally { clearTimeout(slow); }
   me.id = res.id;
   world = res.world; doors = res.doors;
+  if (res.ice) ICE = res.ice;
   buildSolids();
   Music.init(ctx, world);
+  Shuffle.init(res.game, res.sb);
   [me.x, me.y] = spawnPoint();
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
@@ -289,17 +315,48 @@ async function post(url, body) {
   const r = await fetch(url, { method: 'POST', body: JSON.stringify(body) });
   return r.json();
 }
-const signal = (to, data) => post('/signal', { from: me.id, to, data });
+// Connection setup messages go out one at a time, in order. Sent all at once they can overtake each
+// other on the way, and a connection detail that arrives before the offer it belongs to gets lost.
+let sendChain = Promise.resolve();
+const signal = (to, data) => (sendChain = sendChain.then(() => post('/signal', { from: me.id, to, data })).catch(() => {}));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+let ack = 0; // the last message we've handled; the server re-sends anything after it
 async function poll() {
   while (true) {
     try {
-      const r = await fetch('/poll?id=' + me.id);
-      if (r.status === 410) { alert('Disconnected from the room. Reload to rejoin.'); return; }
+      const r = await fetch(`/poll?id=${me.id}&ack=${ack}`);
+      if (r.status === 410) { await rejoin(); continue; }
       const { messages } = await r.json();
-      for (const m of messages) handle(m);
-    } catch { await new Promise(r => setTimeout(r, 1000)); }
+      for (const m of messages) {
+        if (m.seq <= ack) continue;
+        ack = m.seq;
+        try { handle(m); } catch (e) { console.warn(e); }
+      }
+    } catch { await sleep(1000); }
   }
+}
+
+// The server forgot us (the phone was locked for a while, or the server restarted): join again
+// quietly instead of making everyone reload.
+async function rejoin() {
+  for (const id of [...peers.keys()]) dropPeer(id);
+  let res;
+  while (true) {
+    try { res = await post('/join', { name: me.name, color: me.color }); break; }
+    catch { await sleep(2000); }
+  }
+  if (res.world.id !== world.id) { // the server restarted with a new layout
+    toast('The space was rebuilt. Reloading…');
+    await sleep(1500);
+    location.reload();
+    return new Promise(() => {});
+  }
+  me.id = res.id; ack = 0; doors = res.doors;
+  if (res.ice) ICE = res.ice;
+  Shuffle.setState(res.game);
+  for (const info of res.peers) connectTo(info, true);
+  toast('Reconnected');
 }
 
 function handle(m) {
@@ -317,6 +374,8 @@ function handle(m) {
     doors[m.room] = m.open;
     const mine = roomAt(me.x, me.y);
     if (mine && mine.id === m.room) toast(`🚪 ${m.name} ${m.open ? 'opened' : 'closed'} the door`);
+  } else if (m.type === 'game') {
+    Shuffle.onMessage(m);
   } else if (m.type === 'knock') {
     const mine = roomAt(me.x, me.y);
     if (mine && mine.id === m.room) { toast(`🚪 ${m.name} is knocking`); knockSound(); }
@@ -326,47 +385,84 @@ function handle(m) {
 // ---------- WebRTC ----------
 function connectTo(info, isOfferer) {
   if (peers.has(info.id)) return;
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-  const p = { info, pc, x: 0, y: 0, hasPos: false, level: 0, vol: 0, reactions: [], queue: Promise.resolve() };
+  const p = { info, gen: 0, tries: 0, x: 0, y: 0, hasPos: false, level: 0, vol: 0, reactions: [], queue: Promise.resolve() };
   peers.set(info.id, p);
+  buildPc(p, isOfferer);
+}
 
+// One attempt at a direct connection. If it fails we try again a few times (p.gen counts the
+// attempts so stray messages from an old attempt are ignored).
+function buildPc(p, isOfferer) {
+  if (p.pc) { p.pc.onconnectionstatechange = null; p.pc.close(); }
+  const pc = p.pc = new RTCPeerConnection({ iceServers: ICE });
+  const gen = p.gen;
+  p.dc = null; p.pending = [];
   localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
-  pc.onicecandidate = e => e.candidate && signal(info.id, { candidate: e.candidate });
+  pc.onicecandidate = e => e.candidate && signal(p.info.id, { candidate: e.candidate, gen });
   pc.ontrack = e => attachTrack(p, e.track, e.streams[0]);
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') dropPeer(info.id); };
-
+  pc.onconnectionstatechange = () => {
+    if (p.pc !== pc) return;
+    if (pc.connectionState === 'connected') p.tries = 0;
+    if (pc.connectionState === 'failed') retryPeer(p);
+  };
   if (isOfferer) {
     setupChannel(p, pc.createDataChannel('pos', { ordered: false, maxRetransmits: 0 }));
     p.queue = p.queue.then(async () => {
       await pc.setLocalDescription(await pc.createOffer());
-      signal(info.id, { sdp: pc.localDescription });
+      signal(p.info.id, { sdp: pc.localDescription, gen });
     });
   } else {
     pc.ondatachannel = e => setupChannel(p, e.channel);
   }
 }
+function retryPeer(p) {
+  if (p.tries >= 4) return; // give up: they still show (positions go via the server) but can't be heard
+  p.tries++;
+  if (me.id > p.info.id) return; // only one side starts the retry; the other answers it
+  setTimeout(() => {
+    if (peers.get(p.info.id) !== p || p.pc.connectionState !== 'failed') return;
+    p.gen++; buildPc(p, true);
+  }, 800 * p.tries);
+}
 
 async function onSignal(p, data) {
   if (data.nudge) return gotNudged(p);
+  if (data.pos) return gotPos(p, data.pos);
+  const gen = data.gen || 0;
+  if (gen < p.gen) return; // from an attempt that's been replaced
+  if (gen > p.gen) {        // they're retrying: start fresh on our side too
+    if (!data.sdp || data.sdp.type !== 'offer') return;
+    p.gen = gen; p.tries++; buildPc(p, false);
+  }
+  const pc = p.pc;
   if (data.sdp) {
-    await p.pc.setRemoteDescription(data.sdp);
+    await pc.setRemoteDescription(data.sdp);
+    for (const c of p.pending.splice(0)) await pc.addIceCandidate(c).catch(e => console.warn(e));
     if (data.sdp.type === 'offer') {
-      await p.pc.setLocalDescription(await p.pc.createAnswer());
-      signal(p.info.id, { sdp: p.pc.localDescription });
+      await pc.setLocalDescription(await pc.createAnswer());
+      signal(p.info.id, { sdp: pc.localDescription, gen });
     }
   } else if (data.candidate) {
-    try { await p.pc.addIceCandidate(data.candidate); } catch (e) { console.warn(e); }
+    if (!pc.remoteDescription) p.pending.push(data.candidate); // offer not here yet: hold on to it
+    else await pc.addIceCandidate(data.candidate).catch(e => console.warn(e));
   }
 }
 
+function gotPos(p, { x, y, cam }) {
+  if (typeof x !== 'number' || typeof y !== 'number') return;
+  p.tx = x; p.ty = y; p.cam = !!cam;
+  if (!p.hasPos) { p.x = x; p.y = y; p.hasPos = true; }
+}
 function setupChannel(p, dc) {
   p.dc = dc;
   dc.onopen = () => sendPos(true);
-  dc.onmessage = e => {
-    const { x, y, cam } = JSON.parse(e.data);
-    p.tx = x; p.ty = y; p.cam = !!cam;
-    if (!p.hasPos) { p.x = x; p.y = y; p.hasPos = true; }
-  };
+  dc.onmessage = e => gotPos(p, JSON.parse(e.data));
+}
+const linked = p => p.dc && p.dc.readyState === 'open';
+// Shown next to someone's name while there's no direct connection to them.
+function linkNote(p) {
+  if (p.pc && p.pc.connectionState === 'connected') return '';
+  return p.tries >= 4 && p.pc.connectionState === 'failed' ? " · can't connect" : ' · connecting…';
 }
 
 function makeVideoEl(stream) {
@@ -384,13 +480,18 @@ function attachTrack(p, track, stream) {
   // A muted <video> element consumes the whole remote stream: it gives us frames to draw, and
   // Chrome only flows remote WebRTC audio into Web Audio if a media element also consumes it.
   if (!p.vid) p.vid = makeVideoEl(stream);
-  if (track.kind !== 'audio' || p.gain) return;
-  const src = ctx.createMediaStreamSource(new MediaStream([track]));
-  p.filter = ctx.createBiquadFilter(); p.filter.type = 'lowpass'; p.filter.frequency.value = 20000;
-  p.gain = ctx.createGain(); p.gain.gain.value = 0;
-  p.panner = ctx.createStereoPanner();
-  p.analyser = makeAnalyser(src);
-  src.connect(p.filter).connect(p.gain).connect(p.panner).connect(ctx.destination);
+  else if (p.vid.srcObject !== stream) { p.vid.srcObject = stream; p.vid.play().catch(() => {}); } // after a reconnect
+  if (track.kind !== 'audio') return;
+  if (!p.gain) {
+    p.filter = ctx.createBiquadFilter(); p.filter.type = 'lowpass'; p.filter.frequency.value = 20000;
+    p.gain = ctx.createGain(); p.gain.gain.value = 0;
+    p.panner = ctx.createStereoPanner();
+    p.filter.connect(p.gain).connect(p.panner).connect(ctx.destination);
+  }
+  if (p.src) p.src.disconnect();
+  p.src = ctx.createMediaStreamSource(new MediaStream([track]));
+  p.analyser = makeAnalyser(p.src);
+  p.src.connect(p.filter);
 }
 
 function dropPeer(id) {
@@ -398,6 +499,7 @@ function dropPeer(id) {
   if (!p) return;
   p.pc.close();
   if (p.gain) p.gain.disconnect();
+  if (p.src) p.src.disconnect();
   if (p.vid) { p.vid.srcObject = null; p.vid.remove(); }
   peers.delete(id);
 }
@@ -538,18 +640,19 @@ addEventListener('keyup', e => {
   if (KEYMAP[e.code]) keys.delete(KEYMAP[e.code]);
   if (e.key === 'Shift') keys.delete('shift');
 });
-addEventListener('blur', () => { keys.clear(); steer = null; });
+addEventListener('blur', () => { keys.clear(); steer = null; joy = null; });
 
 const cv = document.getElementById('c'), g = cv.getContext('2d');
 cv.addEventListener('pointerdown', e => {
   if (!me.id) return;
+  if (Shuffle.pointerDown(e)) return; // grabbed the shuffleboard puck
   // tapped the minimap? walk to that spot
   const m = minimapBox();
   if (e.clientX >= m.x - 4 && e.clientX <= m.x + m.w + 4 && e.clientY >= m.y - 4 && e.clientY <= m.y + m.h + 4) {
     walkTarget = { x: (e.clientX - m.x) / m.s, y: (e.clientY - m.y) / m.s, stuck: 0 };
     return;
   }
-  const wx = e.clientX + me.x - innerWidth / 2, wy = e.clientY + me.y - innerHeight / 2;
+  const { x: wx, y: wy } = toWorld(e.clientX, e.clientY);
   // clicked someone? nudge them if they're next to you, otherwise walk over
   for (const p of peers.values()) {
     if (p.hasPos && Math.hypot(wx - p.x, wy - p.y) < bubbleR(p) + 6) {
@@ -580,6 +683,34 @@ function endSteer(e) {
 cv.addEventListener('pointerup', endSteer);
 cv.addEventListener('pointercancel', endSteer);
 
+// Joystick (bottom right on touch screens): push the knob the way you want to go; further = faster.
+const stick = document.getElementById('stick'), knob = stick.querySelector('.knob');
+let stickId = null;
+function stickAt(e) {
+  const b = stick.getBoundingClientRect(), R = b.width / 2;
+  let x = (e.clientX - b.left - R) / (R * 0.75), y = (e.clientY - b.top - R) / (R * 0.75);
+  const m = Math.hypot(x, y);
+  if (m > 1) { x /= m; y /= m; }
+  joy = { x, y };
+  knob.style.transform = `translate(${x * R * 0.62}px, ${y * R * 0.62}px)`;
+}
+stick.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+  stickId = e.pointerId; stick.classList.add('held');
+  try { stick.setPointerCapture(e.pointerId); } catch {}
+  walkTarget = null; steer = null;
+  stickAt(e);
+});
+stick.addEventListener('pointermove', e => { if (e.pointerId === stickId) stickAt(e); });
+function stickUp(e) {
+  if (e.pointerId !== stickId) return;
+  stickId = null; joy = null; stick.classList.remove('held'); knob.style.transform = '';
+}
+stick.addEventListener('pointerup', stickUp);
+stick.addEventListener('pointercancel', stickUp);
+stick.addEventListener('lostpointercapture', stickUp);
+
 const muteBtn = document.getElementById('mute');
 function toggleMute() {
   const t = localStream.getAudioTracks()[0];
@@ -609,6 +740,12 @@ function sendPos(force) {
   for (const p of peers.values()) if (p.dc && p.dc.readyState === 'open') p.dc.send(msg);
 }
 setInterval(() => me.id && sendPos(true), 1000); // heartbeat in case a packet was dropped
+// No direct connection to someone (yet)? Send them our position through the server instead, so
+// at least they can see us on the map while the connection is being sorted out.
+setInterval(() => {
+  if (!me.id) return;
+  for (const p of peers.values()) if (!linked(p)) post('/signal', { from: me.id, to: p.info.id, data: { pos: { x: me.x, y: me.y, cam: me.cam } } }).catch(() => {});
+}, 700);
 
 // ---------- Movement ----------
 function moveBy(dx, dy) {
@@ -628,8 +765,13 @@ function frame(now) {
   const ox = me.x, oy = me.y;
 
   // walking: keys first, otherwise head for a clicked spot
-  let dx = (keys.has('r') - keys.has('l')), dy = (keys.has('d') - keys.has('u'));
-  if (steer) walkTarget = { x: steer.sx + me.x - innerWidth / 2, y: steer.sy + me.y - innerHeight / 2, steering: true };
+  let dx = (keys.has('r') - keys.has('l')), dy = (keys.has('d') - keys.has('u')), pace = 1;
+  const jm = joy ? Math.hypot(joy.x, joy.y) : 0;
+  if (!dx && !dy && jm > 0.18) { // joystick: a small push walks slowly, all the way out is full speed
+    dx = joy.x; dy = joy.y; walkTarget = null;
+    pace = Math.min(1, 0.35 + (jm - 0.18) / 0.6);
+  }
+  if (steer) walkTarget = { ...toWorld(steer.sx, steer.sy), steering: true };
   if (!dx && !dy && walkTarget) {
     const tx = walkTarget.x - me.x, ty = walkTarget.y - me.y, d = Math.hypot(tx, ty);
     // when steering, a finger resting on your own bubble means "stand still"
@@ -646,7 +788,7 @@ function frame(now) {
     if ((me.rest += dt) > 0.5) me.stamina = Math.min(1, me.stamina + dt / RECHARGE_SECONDS);
   }
   if (dx || dy) {
-    const n = Math.hypot(dx, dy), sp = SPEED * (me.sprinting ? SPRINT_MULT : 1);
+    const n = Math.hypot(dx, dy), sp = SPEED * pace * (me.sprinting ? SPRINT_MULT : 1);
     moveBy(dx / n * sp * dt, dy / n * sp * dt);
   }
   // sliding after a nudge
@@ -689,6 +831,7 @@ function frame(now) {
   }
 
   Music.update(me.x, me.y);
+  Shuffle.update(dt);
   draw(now, dt);
   updateList();
   requestAnimationFrame(frame);
@@ -707,7 +850,7 @@ function updateList() {
     r.innerHTML = `<span class="dot"></span><span class="nm"></span><span class="bar"><i></i></span>`;
     r.querySelector('.dot').style.background = p.info.color;
     const room = roomAt(p.x, p.y);
-    r.querySelector('.nm').textContent = p.info.name + (room && !doors[room.id] && room !== roomAt(me.x, me.y) ? ' 🔒' : '');
+    r.querySelector('.nm').textContent = p.info.name + (room && !doors[room.id] && room !== roomAt(me.x, me.y) ? ' 🔒' : '') + linkNote(p);
     r.querySelector('i').style.width = Math.round(p.vol * 100) + '%';
     listEl.appendChild(r);
   }
@@ -716,5 +859,6 @@ function updateList() {
 <script src="themes.js"></script>
 <script src="render.js"></script>
 <script src="music.js"></script>
+<script src="shuffleboard.js"></script>
 </body>
 </html>

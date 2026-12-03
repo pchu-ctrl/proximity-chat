@@ -9,6 +9,7 @@ Audio, video and positions flow peer-to-peer over WebRTC. This server only:
 Run:  python3 server.py   then open http://localhost:3000 in two or more tabs.
 """
 import json
+import math
 import os
 import random
 import threading
@@ -16,6 +17,7 @@ import time
 import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 PORT = int(os.environ.get("PORT", 3000))
 PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
@@ -119,13 +121,37 @@ def place(rnd, area, items, maker, keepout, pad=60, tries=120):
     return None
 
 
+def place_shuffleboard(rnd, inner, keep):
+    """A long shuffleboard table, with room at its left end for the player to stand and throw."""
+    L, TW = SB["L"], SB["W"]
+    for _ in range(200):
+        x = rnd.uniform(inner[0] + 110, inner[0] + inner[2] - L - 30)
+        y = rnd.uniform(inner[1] + 70, inner[1] + inner[3] - TW - 70)
+        b = (x, y, L, TW)
+        stand = (x - 110, y - 40, 110, TW + 80)  # where the thrower stands
+        if any(overlaps(b, k) or overlaps(stand, k) for k in keep):
+            continue
+        keep.append(stand)
+        return {"kind": "shuffleboard", "shape": "rect", "x": x, "y": y, "w": L, "h": TW, "solid": True}
+    return None
+
+
 def gen_world(seed=None):
     rnd = random.Random(seed)
     names = rnd.sample(ROOM_NAMES, len(ROOM_NAMES))
     rooms, lobby_keepout = [], []
+    cuts_by_row = []
     for row in (0, 1):
         n = rnd.choice([2, 3, 3])
-        cuts = [0] + [round(i * W / n + rnd.randint(-120, 120)) for i in range(1, n)] + [W]
+        cuts_by_row.append([0] + [round(i * W / n + rnd.randint(-120, 120)) for i in range(1, n)] + [W])
+    # the widest room becomes the Game Room, with the shuffleboard table in it
+    widest = max(((row, i) for row in (0, 1) for i in range(len(cuts_by_row[row]) - 1)),
+                 key=lambda ri: cuts_by_row[ri[0]][ri[1] + 1] - cuts_by_row[ri[0]][ri[1]])
+    if "Game Room" in names:
+        names.remove("Game Room")
+    for row in (0, 1):
+        cuts = cuts_by_row[row]
+        n = len(cuts) - 1
         y = 0 if row == 0 else H - ROOM_H
         for i in range(n):
             x, w = cuts[i], cuts[i + 1] - cuts[i]
@@ -139,6 +165,11 @@ def gen_world(seed=None):
                 lobby_keepout.append((dx - 40, dy - 160, DOOR + 80, 160))
             inner = (x + WALL + 6, y + WALL + 6, w - 2 * WALL - 12, ROOM_H - 2 * WALL - 12)
             furniture = []
+            game_room = (row, i) == widest
+            if game_room:
+                t = place_shuffleboard(rnd, inner, keep)
+                if t:
+                    furniture.append(t)
             if rnd.random() < 0.8:
                 place(rnd, inner, furniture, make_rug, keep)
             for _ in range(rnd.randint(1, 2)):
@@ -150,7 +181,7 @@ def gen_world(seed=None):
             for _ in range(rnd.randint(1, 2)):
                 place(rnd, inner, furniture, make_lamp, keep, pad=40)
             rooms.append({
-                "id": f"r{len(rooms)}", "name": names[len(rooms)], "x": x, "y": y, "w": w, "h": ROOM_H,
+                "id": f"r{len(rooms)}", "name": "Game Room" if game_room else names[len(rooms)], "x": x, "y": y, "w": w, "h": ROOM_H,
                 "floor": rnd.choice(FLOORS), "door": {"x": dx, "y": dy, "w": DOOR, "h": WALL},
                 "furniture": furniture,
             })
@@ -173,19 +204,234 @@ def gen_world(seed=None):
             "lobby": {"x": 0, "y": ROOM_H, "w": W, "h": H - 2 * ROOM_H, "furniture": lobby}}
 
 
+# ---------------------------------------------------------------- shuffleboard
+# Table coordinates: x runs along the table from the thrower's end (0) to the far end (L), y across it.
+# The server runs the physics for every shot and keeps the score, so everyone sees the same game.
+# public/shuffleboard.js runs the same steps, in the same order, to animate the shot.
+SB = {"L": 420, "W": 70, "R": 10, "MU": 300.0, "DT": 1 / 120, "E": 0.9, "START": 30, "FOUL": 250,
+      "VMAX": 600.0, "PUCKS": 4, "TO_WIN": 15}
+
+
+def sb_step(pucks):
+    """Advance one tick. Returns (pucks still on the table, anything still moving)."""
+    R, MU, DT, E = SB["R"], SB["MU"], SB["DT"], SB["E"]
+    moving = False
+    for p in pucks:
+        vx, vy = p["vx"], p["vy"]
+        if vx != 0 or vy != 0:
+            sp = math.sqrt(vx * vx + vy * vy)
+            dec = MU * DT
+            if sp <= dec:
+                p["vx"] = 0.0
+                p["vy"] = 0.0
+            else:
+                f = (sp - dec) / sp
+                p["vx"] = vx * f
+                p["vy"] = vy * f
+                moving = True
+            p["x"] = p["x"] + p["vx"] * DT
+            p["y"] = p["y"] + p["vy"] * DT
+    n = len(pucks)
+    for i in range(n):
+        a = pucks[i]
+        for j in range(i + 1, n):
+            b = pucks[j]
+            dx = b["x"] - a["x"]
+            dy = b["y"] - a["y"]
+            d2 = dx * dx + dy * dy
+            if 0 < d2 < 4 * R * R:
+                d = math.sqrt(d2)
+                nx = dx / d
+                ny = dy / d
+                rv = (b["vx"] - a["vx"]) * nx + (b["vy"] - a["vy"]) * ny
+                if rv < 0:
+                    imp = -(1 + E) * rv / 2
+                    a["vx"] = a["vx"] - imp * nx
+                    a["vy"] = a["vy"] - imp * ny
+                    b["vx"] = b["vx"] + imp * nx
+                    b["vy"] = b["vy"] + imp * ny
+                    moving = True
+                ov = (2 * R - d) / 2
+                a["x"] = a["x"] - nx * ov
+                a["y"] = a["y"] - ny * ov
+                b["x"] = b["x"] + nx * ov
+                b["y"] = b["y"] + ny * ov
+    # off the far end or into a side gutter: gone
+    pucks = [p for p in pucks if p["x"] <= SB["L"] and 0 <= p["y"] <= SB["W"]]
+    return pucks, moving
+
+
+def sb_simulate(pucks):
+    pucks = [dict(p) for p in pucks]
+    for _ in range(2400):
+        pucks, moving = sb_step(pucks)
+        if not moving:
+            break
+    # anything that didn't make it past the foul line comes off the table
+    return [{**p, "vx": 0.0, "vy": 0.0} for p in pucks if p["x"] >= SB["FOUL"]]
+
+
+def sb_points(x):
+    L = SB["L"]
+    if x > L - SB["R"]:
+        return 4   # hanging over the edge
+    if x >= L - 40:
+        return 3
+    if x >= L - 80:
+        return 2
+    if x >= L - 120:
+        return 1
+    return 0
+
+
+def sb_round_result(pucks):
+    """Classic table rules: only the player with the furthest puck scores, for each of their
+    pucks further than the other player's best one."""
+    best = [max((p["x"] for p in pucks if p["s"] == s), default=None) for s in (0, 1)]
+    if best[0] is None and best[1] is None:
+        return None, 0
+    leader = 0 if best[1] is None or (best[0] is not None and best[0] > best[1]) else 1
+    other = best[1 - leader] if best[1 - leader] is not None else -1
+    return leader, sum(sb_points(p["x"]) for p in pucks if p["s"] == leader and p["x"] > other)
+
+
+def find_table(world):
+    for r in world["rooms"]:
+        for f in r["furniture"]:
+            if f["kind"] == "shuffleboard":
+                return r, f
+    return None, None
+
+
 WORLD = gen_world(os.environ.get("WORLD_SEED"))
+WORLD["id"] = uuid.uuid4().hex[:8]  # changes on every restart, so clients know the layout changed
 ROOM_IDS = {r["id"] for r in WORLD["rooms"]}
+GAME_ROOM, TABLE = find_table(WORLD)
 
 # ---------------------------------------------------------------- presence
 lock = threading.Condition()
 peers = {}   # id -> {"info": {...}, "queue": [...], "seen": float}
 doors = {rid: True for rid in ROOM_IDS}  # True = open
+seq = 0      # every queued message gets a number, and stays queued until the client confirms it
+game = {"seats": [None, None], "names": ["", ""], "pucks": [], "thrown": [0, 0], "turn": 0, "starter": 0,
+        "score": [0, 0], "phase": "waiting", "result": None, "shots": 0}
+
+
+def game_reset(keep_seats=True):
+    game.update(pucks=[], thrown=[0, 0], turn=0, starter=0, score=[0, 0], result=None, shots=0)
+    seated = [i for i in (0, 1) if game["seats"][i]]
+    game["phase"] = "playing" if seated else "waiting"
+    if seated:
+        game["turn"] = game["starter"] = seated[0]
+
+
+def game_public():
+    return {k: game[k] for k in ("seats", "names", "pucks", "thrown", "turn", "score", "phase", "result", "shots")}
+
+
+def game_action(pid, name, data):
+    """Apply one action. Returns a message to broadcast, or None if nothing changed."""
+    act = data.get("action")
+    seats = game["seats"]
+    if act == "join":
+        if pid in seats or None not in seats:
+            return None
+        seats[seats.index(None)] = pid
+        game["names"][seats.index(pid)] = name
+        game_reset()
+        return {"type": "game", "game": game_public(), "note": f"{name} joined the shuffleboard"}
+    if act == "leave":
+        if pid not in seats:
+            return None
+        i = seats.index(pid)
+        seats[i] = None
+        game["names"][i] = ""
+        game_reset()
+        return {"type": "game", "game": game_public(), "note": f"{name} left the shuffleboard"}
+    if act == "reset":
+        if pid not in seats:
+            return None
+        game_reset()
+        return {"type": "game", "game": game_public(), "note": f"{name} started a new game"}
+    if act == "shoot":
+        if game["phase"] not in ("playing", "scored") or seats[game["turn"]] != pid:
+            return None
+        try:
+            vx, vy = float(data.get("vx")), float(data.get("vy"))
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(vx) and math.isfinite(vy)) or vx <= 0:
+            return None
+        sp = math.sqrt(vx * vx + vy * vy)
+        if sp > SB["VMAX"]:
+            vx, vy = vx * SB["VMAX"] / sp, vy * SB["VMAX"] / sp
+        if game["phase"] == "scored":  # first throw of a new round clears the table
+            game.update(pucks=[], thrown=[0, 0], result=None, phase="playing")
+        s = game["turn"]
+        before = game["pucks"]
+        puck = {"x": float(SB["START"]), "y": SB["W"] / 2, "vx": vx, "vy": vy, "s": s}
+        game["pucks"] = sb_simulate(before + [puck])
+        game["thrown"][s] += 1
+        game["shots"] += 1
+        active = [i for i in (0, 1) if seats[i]]
+        left = [i for i in active if game["thrown"][i] < SB["PUCKS"]]
+        if left:
+            other = 1 - s
+            game["turn"] = other if other in left else s
+        else:  # everyone has thrown: score the round
+            leader, pts = sb_round_result(game["pucks"])
+            if leader is not None:
+                game["score"][leader] += pts
+            game["result"] = {"leader": leader, "points": pts}
+            won = leader is not None and game["score"][leader] >= SB["TO_WIN"]
+            game["phase"] = "won" if won else "scored"
+            if len(active) == 2:
+                game["starter"] = 1 - game["starter"]
+            game["turn"] = game["starter"] if seats[game["starter"]] else active[0]
+        return {"type": "game", "game": game_public(), "shot": {"before": before, "puck": puck, "by": name}}
+    return None
+
+
+# ---------------------------------------------------------------- relay (TURN) servers
+# Phones on mobile data, and some office/school networks, can't connect directly to each other.
+# A TURN relay fixes that. Either set ICE_SERVERS to a JSON list (e.g. from Metered or Twilio), or
+# set CF_TURN_KEY_ID + CF_TURN_KEY_TOKEN to use Cloudflare's TURN service (credentials are fetched
+# here and refreshed every few hours).
+_ice_cache = {"at": 0, "servers": None}
+
+
+def ice_servers():
+    stun = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
+    if os.environ.get("ICE_SERVERS"):
+        try:
+            return json.loads(os.environ["ICE_SERVERS"])
+        except ValueError:
+            print("ICE_SERVERS is not valid JSON; ignoring it", flush=True)
+    kid, tok = os.environ.get("CF_TURN_KEY_ID"), os.environ.get("CF_TURN_KEY_TOKEN")
+    if not (kid and tok):
+        return stun
+    if _ice_cache["servers"] and time.time() - _ice_cache["at"] < 6 * 3600:
+        return _ice_cache["servers"]
+    try:
+        req = Request(f"https://rtc.live.cloudflare.com/v1/turn/keys/{kid}/credentials/generate-ice-servers",
+                      data=json.dumps({"ttl": 86400}).encode(), method="POST",
+                      headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+        with urlopen(req, timeout=5) as r:
+            got = json.loads(r.read())["iceServers"]
+        servers = got if isinstance(got, list) else [got]
+        _ice_cache.update(at=time.time(), servers=stun + servers)
+        return _ice_cache["servers"]
+    except Exception as e:  # fall back to direct connections only
+        print("TURN credentials failed:", e, flush=True)
+        return stun
 
 
 def enqueue(peer_id, msg):
+    global seq
     p = peers.get(peer_id)
     if p is not None:
-        p["queue"].append(msg)
+        seq += 1
+        p["queue"].append({**msg, "seq": seq})
 
 
 def broadcast(msg, except_id=None):
@@ -197,6 +443,10 @@ def broadcast(msg, except_id=None):
 def remove_peer(peer_id):
     if peers.pop(peer_id, None) is not None:
         broadcast({"type": "peer-left", "id": peer_id})
+        if peer_id in game["seats"]:
+            msg = game_action(peer_id, "", {"action": "leave"})
+            if msg:
+                broadcast({**msg, "note": None})
         lock.notify_all()
 
 
@@ -241,11 +491,20 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True, "people": len(peers)})
         if url.path != "/poll":
             return super().do_GET()
-        pid = (parse_qs(url.query).get("id") or [""])[0]
+        q = parse_qs(url.query)
+        pid = (q.get("id") or [""])[0]
+        try:
+            ack = int((q.get("ack") or ["0"])[0])
+        except ValueError:
+            ack = 0
         deadline = time.time() + 20
         with lock:
             if pid not in peers:
                 return self._json({"error": "unknown peer"}, 410)
+            # Messages stay queued until the client confirms it got them (the next poll's "ack"),
+            # so a response lost on a flaky phone connection is simply sent again.
+            p = peers[pid]
+            p["queue"] = [m for m in p["queue"] if m["seq"] > ack]
             while not peers.get(pid, {}).get("queue") and time.time() < deadline:
                 peers[pid]["seen"] = time.time()
                 lock.wait(timeout=deadline - time.time())
@@ -253,12 +512,13 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({"error": "unknown peer"}, 410)
             p = peers[pid]
             p["seen"] = time.time()
-            msgs, p["queue"] = p["queue"], []
+            msgs = list(p["queue"])
         self._json({"messages": msgs})
 
     def do_POST(self):
         path = urlparse(self.path).path
         data = self._body()
+        ice = ice_servers() if path == "/join" else None  # may call out to the TURN provider: not under the lock
         with lock:
             if path == "/join":
                 pid = uuid.uuid4().hex[:8]
@@ -271,7 +531,8 @@ class Handler(SimpleHTTPRequestHandler):
                 peers[pid] = {"info": info, "queue": [], "seen": time.time()}
                 broadcast({"type": "peer-joined", "peer": info}, except_id=pid)
                 lock.notify_all()
-                return self._json({"id": pid, "peers": existing, "world": WORLD, "doors": doors})
+                return self._json({"id": pid, "peers": existing, "world": WORLD, "doors": doors,
+                                   "game": game_public(), "sb": SB, "ice": ice})
 
             sender = peers.get(data.get("from"))
             if sender is None:
@@ -289,6 +550,10 @@ class Handler(SimpleHTTPRequestHandler):
                           except_id=data["from"])
             elif path == "/knock" and data.get("room") in ROOM_IDS:
                 broadcast({"type": "knock", "room": data["room"], "name": name}, except_id=data["from"])
+            elif path == "/game":
+                msg = game_action(data["from"], name, data)
+                if msg:
+                    broadcast(msg)
             elif path == "/leave":
                 remove_peer(data["from"])
             else:
