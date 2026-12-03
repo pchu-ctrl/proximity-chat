@@ -88,12 +88,15 @@ const Music = (() => {
         v = volumeAt(Math.hypot(dx, dy) * 1.6) * 0.45; muffled = true;
         pan = Math.max(-0.8, Math.min(0.8, dx / 400));
       }
+      if (R.duckUntil && t < R.duckUntil) v *= 0.3; // someone's playing the piano in here
       R.target = v;
       R.gain.gain.setTargetAtTime(v, t, 0.25);
       R.filter.frequency.setTargetAtTime(muffled ? 750 : 18000, t, 0.2);
       R.panner.pan.setTargetAtTime(pan, t, 0.2);
     }
   }
+
+  function duck(roomId) { const R = rooms.get(roomId); if (R && ac) R.duckUntil = ac.currentTime + 4; }
 
   function toggle() {
     enabled = !enabled;
@@ -257,5 +260,5 @@ const Music = (() => {
     },
   };
 
-  return { init, unlock, update, toggle, get playing() { return players.map(p => p.room && { room: p.room.room.name, at: Math.round(p.el.currentTime), paused: p.el.paused }); }, styleLabel: id => LABEL[(rooms.get(id) || {}).style] || 'music' };
+  return { init, unlock, update, toggle, duck, get playing() { return players.map(p => p.room && { room: p.room.room.name, at: Math.round(p.el.currentTime), paused: p.el.paused }); }, styleLabel: id => LABEL[(rooms.get(id) || {}).style] || 'music' };
 })();

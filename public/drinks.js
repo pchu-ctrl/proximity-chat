@@ -1,0 +1,141 @@
+// Drinks on the lobby bar. Walk up and click (or tap) a glass: a gulp, and for 30 seconds your view
+// goes wavy and doubled and your walking wanders a bit. Only you see the wobble; everyone near
+// sees a 🍺 pop up over your head. Glasses refill after a little while.
+const Drinks = (() => {
+  const DURATION = 30, RAMP_IN = 3, RAMP_OUT = 7, REACH = 150, REFILL = 20000;
+  const KINDS = [
+    { name: 'beer', body: '#e2a233', top: '#fff6dc', r: 7, h: 16 },
+    { name: 'wine', body: '#8e1b34', top: '#b8324f', r: 6, h: 18, stem: true },
+    { name: 'cocktail', body: '#7fd6b5', top: '#c6f5e2', r: 8, h: 14, stem: true, olive: true },
+    { name: 'whisky', body: '#b8682a', top: '#e6a560', r: 7, h: 10 },
+  ];
+  let glasses = [], drunkAt = -1e9, ac = null;
+  const copy = document.createElement('canvas'), cg = copy.getContext('2d');
+
+  function init(audioCtx, world) {
+    ac = audioCtx; glasses = [];
+    const bar = world.lobby.furniture.find(f => f.kind === 'bar');
+    if (!bar) return;
+    const n = Math.max(3, Math.floor((bar.w - 40) / 46));
+    for (let i = 0; i < n; i++) {
+      glasses.push({ x: bar.x + 30 + i * (bar.w - 60) / (n - 1), y: bar.y + 17 + (i % 2 ? -3 : 3),
+        kind: KINDS[i % KINDS.length], goneUntil: 0 });
+    }
+  }
+
+  // how drunk you are right now, 0..1
+  function level(now = performance.now()) {
+    const a = (now - drunkAt) / 1000;
+    if (a < 0 || a > DURATION) return 0;
+    return Math.min(1, a / RAMP_IN, (DURATION - a) / RAMP_OUT);
+  }
+
+  // drawn by render.js on the bar top (world coordinates)
+  function draw(f) {
+    const now = performance.now();
+    for (const gl of glasses) {
+      if (now < gl.goneUntil) continue;
+      const k = gl.kind, z0 = 46;
+      if (k.stem) {
+        cyl(gl.x, gl.y, 4, z0, z0 + 1, 'rgba(255,255,255,0.6)');
+        const a = P(gl.x, gl.y, z0), b = P(gl.x, gl.y, z0 + 8);
+        g.strokeStyle = 'rgba(255,255,255,0.7)'; g.lineWidth = 1.5 * b.k;
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      }
+      const zb = z0 + (k.stem ? 8 : 0), p = cyl(gl.x, gl.y, k.r, zb, zb + k.h, k.top, k.body);
+      g.fillStyle = 'rgba(255,255,255,0.35)'; disc(p.x - k.r * 0.35 * p.k, p.y - k.r * 0.35 * p.k, k.r * 0.28 * p.k); g.fill();
+      if (k.olive) { g.fillStyle = '#5c7a2a'; disc(p.x + 2 * p.k, p.y, 2.5 * p.k); g.fill(); }
+      if (near(gl)) { // a soft ring says "you can grab this"
+        const pulse = (Math.sin(now / 250) + 1) / 2;
+        g.strokeStyle = `rgba(255,255,255,${0.35 + pulse * 0.4})`; g.lineWidth = 1.5;
+        disc(p.x, p.y, (k.r + 5 + pulse * 2) * p.k); g.stroke();
+      }
+    }
+  }
+
+  const near = gl => Math.hypot(me.x - gl.x, me.y - gl.y) < REACH;
+
+  function pointerDown(e) {
+    if (!glasses.length) return false;
+    const w = toWorld(e.clientX, e.clientY), now = performance.now();
+    for (const gl of glasses) {
+      if (now < gl.goneUntil) continue;
+      const p = P(gl.x, gl.y, 56);
+      if (Math.hypot(w.x - p.x, w.y - p.y) > 20) continue;
+      if (!near(gl)) { toast('🍺 Walk up to the bar to grab a drink'); walkTarget = { x: gl.x, y: gl.y + 70, stuck: 0 }; return true; }
+      drink(gl); return true;
+    }
+    return false;
+  }
+
+  function drink(gl) {
+    gl.goneUntil = performance.now() + REFILL;
+    gulp();
+    const was = level() > 0;
+    drunkAt = performance.now() - (was ? RAMP_IN * 1000 : 0); // another round tops you back up
+    react(was ? '🥴' : '🍺');
+    toast(was ? '🥴 Another one…' : `🍺 Cheers! (${gl.kind.name})`);
+  }
+
+  // three swallows: a low thump that drops in pitch, plus a wet click
+  function gulp() {
+    if (!ac) return;
+    const t0 = ac.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const t = t0 + i * 0.34;
+      const o = ac.createOscillator(), og = ac.createGain(), lp = ac.createBiquadFilter();
+      o.type = 'sine'; o.frequency.setValueAtTime(260 - i * 20, t); o.frequency.exponentialRampToValueAtTime(70, t + 0.16);
+      og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(0.55, t + 0.015); og.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      lp.type = 'lowpass'; lp.frequency.value = 600;
+      o.connect(og).connect(lp).connect(ac.destination); o.start(t); o.stop(t + 0.25);
+      const n = ac.createBufferSource(), nb = ac.createBuffer(1, ac.sampleRate * 0.06, ac.sampleRate), d = nb.getChannelData(0);
+      for (let j = 0; j < d.length; j++) d[j] = (Math.random() * 2 - 1) * Math.pow(1 - j / d.length, 3);
+      const bp = ac.createBiquadFilter(), ng = ac.createGain();
+      bp.type = 'bandpass'; bp.frequency.value = 900 + i * 150; bp.Q.value = 3; ng.gain.value = 0.35;
+      n.buffer = nb; n.connect(bp).connect(ng).connect(ac.destination); n.start(t + 0.02);
+    }
+    // the satisfied "ahh"
+    const t = t0 + 1.1, o = ac.createOscillator(), og = ac.createGain(), f = ac.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(190, t); o.frequency.linearRampToValueAtTime(150, t + 0.5);
+    f.type = 'bandpass'; f.frequency.value = 800; f.Q.value = 2;
+    og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(0.12, t + 0.06); og.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
+    o.connect(f).connect(og).connect(ac.destination); o.start(t); o.stop(t + 0.65);
+  }
+
+  // turns your walking direction a little, so you weave
+  function steer(dx, dy, now) {
+    const L = level(now);
+    if (!L) return [dx, dy];
+    const a = L * (0.55 * Math.sin(now / 700) + 0.25 * Math.sin(now / 263));
+    const c = Math.cos(a), s = Math.sin(a);
+    return [dx * c - dy * s, dx * s + dy * c];
+  }
+
+  // after the frame is drawn: wavy strips, a doubled image and a slow tilt (screen space)
+  function post(now) {
+    const L = level(now);
+    if (!L) return;
+    const W = cv.width, H = cv.height;
+    if (copy.width !== W || copy.height !== H) { copy.width = W; copy.height = H; }
+    cg.setTransform(1, 0, 0, 1, 0, 0); cg.clearRect(0, 0, W, H); cg.drawImage(cv, 0, 0);
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0);
+    const t = now / 1000, amp = 18 * L * W / innerWidth, strip = Math.max(4, Math.round(H / 140));
+    // slow sway of the whole view
+    g.translate(W / 2, H / 2); g.rotate(Math.sin(t * 0.6) * 0.035 * L); g.scale(1 + 0.03 * L, 1 + 0.03 * L); g.translate(-W / 2, -H / 2);
+    for (let y = 0; y < H; y += strip) {
+      const off = Math.sin(y / H * 9 + t * 2.3) * amp + Math.sin(y / H * 23 - t * 3.1) * amp * 0.35;
+      g.drawImage(copy, 0, y, W, strip, off, y, W, strip);
+    }
+    // double vision drifting apart and back
+    const dv = (10 + 8 * Math.sin(t * 0.9)) * L * W / innerWidth;
+    g.globalAlpha = 0.33 * L; g.drawImage(copy, dv, dv * 0.4);
+    g.restore();
+    // a warm boozy haze at the edges
+    const vg = g.createRadialGradient(innerWidth / 2, innerHeight / 2, Math.min(innerWidth, innerHeight) * 0.3,
+      innerWidth / 2, innerHeight / 2, Math.max(innerWidth, innerHeight) * 0.75);
+    vg.addColorStop(0, 'rgba(255,170,80,0)'); vg.addColorStop(1, `rgba(140,60,20,${0.35 * L})`);
+    g.fillStyle = vg; g.fillRect(0, 0, innerWidth, innerHeight);
+  }
+
+  return { init, draw, pointerDown, steer, post, level };
+})();

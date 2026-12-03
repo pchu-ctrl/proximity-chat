@@ -55,6 +55,22 @@
   body.touch #stick { display:block; }
   body.touch #help { display:none !important; }
   body.touch #toasts { bottom:160px; } /* above the joystick and minimap */
+  /* piano keyboard (Jazz Lounge) */
+  #piano { left:50%; bottom:16px; transform:translateX(-50%); width:min(560px, calc(100vw - 24px)); padding:8px 10px 10px; z-index:3; user-select:none; -webkit-user-select:none; }
+  body.touch #piano { bottom:150px; }
+  body:not(.touch) #piano { width:min(520px, calc(100vw - 500px)); }
+  @media (max-width: 900px) { body:not(.touch) #piano { width:calc(100vw - 24px); bottom:170px; } }
+  body.at-piano #help { display:none !important; }
+  body.at-piano #toasts { bottom:340px; } body.touch.at-piano #toasts { bottom:330px; }
+  #piano .pk-head { display:flex; justify-content:space-between; align-items:center; font-weight:700; font-size:13px; margin-bottom:6px; }
+  #piano .pk-oct { border:0; background:var(--btn); border-radius:8px; padding:3px 10px; font:inherit; cursor:pointer; color:var(--ink); }
+  #piano .pk-keys { position:relative; height:120px; touch-action:none; }
+  #piano .pk { position:absolute; top:0; border-radius:0 0 6px 6px; cursor:pointer; display:flex; align-items:flex-end; justify-content:center; padding-bottom:6px; box-sizing:border-box; }
+  #piano .pk.w { height:100%; background:#fbf8f1; box-shadow:inset 0 0 0 1px #0003; color:#0006; }
+  #piano .pk.b { height:62%; background:#1d1d22; z-index:1; color:#fff8; }
+  #piano .pk b { font-size:11px; font-weight:600; }
+  body.touch #piano .pk b { display:none; }
+  #piano .pk.on.w { background:#ffd98a; } #piano .pk.on.b { background:#a8741f; }
   /* shuffleboard scoreboard */
   #sb { left:50%; transform:translateX(-50%); padding:10px 14px; text-align:center; width:max-content; max-width:calc(100vw - 24px); z-index:3; }
   #sb .score { display:flex; gap:10px; justify-content:center; align-items:center; font-weight:700; margin:2px 0 4px; }
@@ -96,6 +112,7 @@
   Music by Kevin MacLeod · <a href="credits.html" target="_blank" style="color:inherit">credits</a>
 </div>
 <div id="sb" class="panel"></div>
+<div id="piano" class="panel"></div>
 <div id="stick"><div class="knob"></div></div>
 <div id="toasts"></div>
 <canvas id="c"></canvas>
@@ -120,7 +137,7 @@ const SPRINT_SECONDS = 1.6; // a full stamina bar lasts this long
 const RECHARGE_SECONDS = 3.5; // and takes this long to refill (after a short breather)
 const COLORS = ['#369693', '#de846a', '#96d1ab', '#f1b57a', '#a27c9b', '#415a5f'];
 const EMOJIS = ['👋', '😂', '❤️', '👏', '🔥', '😮'];
-const SYSTEM_EMOJIS = ['😵', '💥', '🚪'];
+const SYSTEM_EMOJIS = ['😵', '💥', '🚪', '🍺', '🥴'];
 
 function volumeAt(d) {
   if (d <= NEAR) return 1;
@@ -220,6 +237,8 @@ async function join() {
   Music.init(ctx, world);
   Shuffle.init(res.game, res.sb);
   Pool.init(res.pool, res.pc);
+  Piano.init(ctx, world);
+  Drinks.init(ctx, world);
   [me.x, me.y] = spawnPoint();
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
@@ -363,6 +382,7 @@ function handle(m) {
     p.queue = p.queue.then(() => onSignal(p, m.data)).catch(console.warn); // keep order per peer
   } else if (m.type === 'event') {
     const p = peers.get(m.from);
+    if (m.data && 'piano' in m.data) return Piano.onRemote(p, m.data.piano);
     const e = m.data && m.data.react;
     if (p && (EMOJIS.includes(e) || SYSTEM_EMOJIS.includes(e))) p.reactions.push({ e, t: performance.now() });
   } else if (m.type === 'door') {
@@ -606,6 +626,7 @@ function toast(msg) {
 const KEYMAP = { ArrowUp:'u', KeyW:'u', ArrowDown:'d', KeyS:'d', ArrowLeft:'l', KeyA:'l', ArrowRight:'r', KeyD:'r' };
 addEventListener('keydown', e => {
   if (!me.id || e.target.tagName === 'INPUT') return;
+  if (Piano.key(e)) return; // at the piano, the letter keys play notes
   if (KEYMAP[e.code]) { keys.add(KEYMAP[e.code]); walkTarget = null; e.preventDefault(); return; }
   if (e.repeat) return;
   if (e.code === 'Space') { e.preventDefault(); nudgeNearest(); }
@@ -624,6 +645,7 @@ const cv = document.getElementById('c'), g = cv.getContext('2d');
 cv.addEventListener('pointerdown', e => {
   if (!me.id) return;
   if (Shuffle.pointerDown(e) || Pool.pointerDown(e)) return; // lining up a shot
+  if (Drinks.pointerDown(e)) return;                         // grabbed a drink
   // tapped the minimap? walk to that spot
   const m = minimapBox();
   if (e.clientX >= m.x - 4 && e.clientX <= m.x + m.w + 4 && e.clientY >= m.y - 4 && e.clientY <= m.y + m.h + 4) {
@@ -766,6 +788,7 @@ function frame(now) {
     if ((me.rest += dt) > 0.5) me.stamina = Math.min(1, me.stamina + dt / RECHARGE_SECONDS);
   }
   if (dx || dy) {
+    [dx, dy] = Drinks.steer(dx, dy, now); // weaving after a drink
     const n = Math.hypot(dx, dy), sp = SPEED * pace * (me.sprinting ? SPRINT_MULT : 1);
     moveBy(dx / n * sp * dt, dy / n * sp * dt);
   }
@@ -802,6 +825,7 @@ function frame(now) {
   Music.update(me.x, me.y);
   Shuffle.update(dt);
   Pool.update(dt);
+  Piano.update();
   draw(now, dt);
   updateList();
   requestAnimationFrame(frame);
@@ -831,5 +855,7 @@ function updateList() {
 <script src="music.js"></script>
 <script src="shuffleboard.js"></script>
 <script src="pool.js"></script>
+<script src="piano.js"></script>
+<script src="drinks.js"></script>
 </body>
 </html>

@@ -19,8 +19,7 @@ const dust = [];
 let lastMeX = 0, lastMeY = 0;
 
 // ---------- Styles ----------
-// Each room has its own look (set by the server from the room's name). Step through a door and the
-// whole view cross-fades into it. Your own pick (the 🎨 button) is used in the lobby.
+// One style for the whole map. Rooms get their character from lighting instead (see drawLighting).
 let myTheme = 'toy', themeKey = null;
 function applyTheme(key) { // switch what's on screen
   if (!THEMES[key]) key = 'toy';
@@ -40,9 +39,8 @@ function cycleTheme() {
   const i = THEME_ORDER.indexOf(myTheme);
   const next = THEME_ORDER[(i + 1) % THEME_ORDER.length];
   setMyTheme(next);
-  const r = me.id && roomAt(me.x, me.y);
-  if (r && r.style) toast(`🎨 Your style: ${THEMES[next].title}. You'll see it in the lobby; ${r.name} has its own look.`);
-  else { startFade(); applyTheme(next); if (me.id) toast(`🎨 Style: ${THEMES[next].title}  (${THEME_ORDER.indexOf(next) + 1} of ${THEME_ORDER.length})`); }
+  startFade(); applyTheme(next);
+  if (me.id) toast(`🎨 Style: ${THEMES[next].title}  (${THEME_ORDER.indexOf(next) + 1} of ${THEME_ORDER.length})`);
 }
 const _styleBtn = document.getElementById('style'); if (_styleBtn) _styleBtn.onclick = cycleTheme;
 
@@ -62,31 +60,124 @@ function drawFade(now) {
   g.drawImage(fadeCv, 0, 0, cv.width, cv.height); g.restore();
 }
 
-// Dim styles (Moody): darken everything, except pools of light round lamps, tables and people.
+// ---------- Lighting ----------
+// Each room has its own light, like rooms in a house: a darkness layer clipped to the room (warm or
+// cool tinted), with pools of light cut out round its lamps, fire, tables and people. Coloured glows
+// (firelight, neon) are then added on top.
 const darkCv = document.createElement('canvas'), dg = darkCv.getContext('2d');
-function drawDarkness() {
+const TINT = { warm: '14,8,3', cool: '3,7,18' };
+const flicker = (now, seed = 0) => 0.78 + 0.12 * Math.sin(now / 83 + seed) + 0.1 * Math.sin(now / 47 + seed * 3);
+function lightsIn(furn, light, now) {
+  for (const f of furn) {
+    if (f.kind === 'lamp') light(f.x, f.y, 175, 0.9);
+    else if (f.kind === 'pooltable') for (const fx of [0.3, 0.7]) light(f.x + f.w * fx, f.y + f.h / 2, f.w * 0.42, 0.9);
+    else if (f.kind === 'shuffleboard') for (const fx of [0.1, 0.5, 0.9]) light(f.x + f.w * fx, f.y + f.h / 2, 150, 0.8);
+    else if (f.kind === 'bar') light(f.x + f.w / 2, f.y + f.h / 2, f.w * 0.7, 0.8);
+    else if (f.kind === 'piano') light(f.x + f.w / 2, f.y + f.h * 0.7, 170, 0.75);
+    else if (f.kind === 'neonsign') light(f.x, f.y, 170, 0.55);
+    else if (f.kind === 'fireplace') {
+      const fy = f.facing === 'up' ? f.y : f.y + f.h;
+      light(f.x + f.w / 2, fy, 330 * (0.94 + 0.06 * flicker(now)), 1);
+    }
+  }
+}
+function drawLighting(now) {
   const w = Math.ceil(innerWidth / 2), h = Math.ceil(innerHeight / 2);
   if (darkCv.width !== w || darkCv.height !== h) { darkCv.width = w; darkCv.height = h; }
   dg.setTransform(1, 0, 0, 1, 0, 0); dg.globalCompositeOperation = 'source-over';
   dg.clearRect(0, 0, w, h);
-  dg.fillStyle = `rgba(10,6,3,${theme.dark})`; dg.fillRect(0, 0, w, h);
   dg.setTransform(viewZ / 2, 0, 0, viewZ / 2, (innerWidth / 2 - camX * viewZ) / 2, (innerHeight / 2 - camY * viewZ) / 2);
-  dg.globalCompositeOperation = 'destination-out';
   const light = (x, y, r, a = 1) => {
     if (!inView(x - r, y - r, x + r, y + r, 0)) return;
     const gr = dg.createRadialGradient(x, y, r * 0.15, x, y, r);
     gr.addColorStop(0, `rgba(0,0,0,${a})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
     dg.fillStyle = gr; dg.beginPath(); dg.arc(x, y, r, 0, Math.PI * 2); dg.fill();
   };
-  for (const f of [...world.lobby.furniture, ...world.rooms.flatMap(r => r.furniture)]) {
-    if (f.kind === 'lamp') light(f.x, f.y, 240);
-    else if (f.kind === 'pooltable') for (const fx of [0.3, 0.7]) light(f.x + f.w * fx, f.y + f.h / 2, f.w * 0.55);
-    else if (f.kind === 'shuffleboard') for (const fx of [0.1, 0.5, 0.9]) light(f.x + f.w * fx, f.y + f.h / 2, 150, 0.8);
-    else if (f.kind === 'bar') light(f.x + f.w / 2, f.y + f.h / 2, f.w * 0.7, 0.8);
+  const people = (inside) => {
+    if (inside(me.x, me.y)) light(me.x, me.y, 150, 0.7);
+    for (const p of peers.values()) if (p.hasPos && inside(p.x, p.y)) light(p.x, p.y, 120, 0.65);
+  };
+  let any = false;
+  // the lobby only dims if the chosen style is a dark one
+  if (theme.dark) {
+    any = true; dg.save();
+    dg.beginPath(); dg.rect(0, 0, world.w, world.h);
+    for (const r of world.rooms) dg.rect(r.x, r.y, r.w, r.h);
+    dg.clip('evenodd');
+    dg.fillStyle = `rgba(${TINT.warm},${theme.dark})`; dg.fillRect(0, 0, world.w, world.h);
+    dg.globalCompositeOperation = 'destination-out';
+    lightsIn(world.lobby.furniture, light, now); people((x, y) => !roomAt(x, y));
+    dg.restore();
   }
-  light(me.x, me.y, 190, 0.85);
-  for (const p of peers.values()) if (p.hasPos) light(p.x, p.y, 140, 0.75);
-  g.drawImage(darkCv, 0, 0, innerWidth, innerHeight);
+  for (const r of world.rooms) {
+    const v = r.vibe || {}, dark = Math.max(v.dark || 0, theme.dark || 0);
+    if (!dark || !inView(r.x, r.y, r.x + r.w, r.y + r.h, 0)) continue;
+    any = true; dg.save();
+    dg.beginPath(); dg.rect(r.x, r.y, r.w, r.h); dg.clip();
+    dg.fillStyle = `rgba(${TINT[v.tint] || TINT.warm},${Math.min(0.72, dark * 1.2)})`; dg.fillRect(r.x, r.y, r.w, r.h);
+    dg.globalCompositeOperation = 'destination-out';
+    lightsIn(r.furniture, light, now); people((x, y) => roomAt(x, y) === r);
+    dg.restore();
+  }
+  if (any) g.drawImage(darkCv, 0, 0, innerWidth, innerHeight);
+}
+
+// Coloured light drawn over the darkness (world coordinates): firelight, neon strips and signs.
+function drawGlows(now) {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  const glow = (x, y, r, rgb, a) => {
+    if (!inView(x - r, y - r, x + r, y + r, 0)) return;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = gr; disc(x, y, r); g.fill();
+  };
+  for (const r of world.rooms) {
+    if (!inView(r.x, r.y, r.x + r.w, r.y + r.h, 0)) continue;
+    const v = r.vibe || {};
+    g.save(); g.beginPath(); g.rect(r.x, r.y, r.w, r.h); g.clip();
+    if (v.dark) { // tint the whole room: amber lamplight, or a cool night-time blue
+      g.globalCompositeOperation = 'multiply';
+      g.fillStyle = v.tint === 'cool' ? `rgba(140,165,255,${v.dark * 0.7})` : `rgba(255,170,95,${v.dark * 0.75})`;
+      g.fillRect(r.x, r.y, r.w, r.h);
+      g.globalCompositeOperation = 'lighter';
+    }
+    for (const f of r.furniture) {
+      if (f.kind === 'fireplace') {
+        const fy = f.facing === 'up' ? f.y - 10 : f.y + f.h + 10, k = flicker(now);
+        glow(f.x + f.w / 2, fy, 300 * (0.95 + 0.05 * k), '255,120,40', 0.30 * k);
+        glow(f.x + f.w / 2, fy, 110, '255,190,90', 0.25 * k);
+      } else if (f.kind === 'lamp' && (v.dark || 0) >= 0.3) glow(f.x, f.y, 150, '255,190,110', 0.10);
+    }
+    if (v.neon) { // a neon strip running round the room, just inside the walls
+      const W = world.wall + 6, x0 = r.x + W, y0 = r.y + W, x1 = r.x + r.w - W, y1 = r.y + r.h - W;
+      const segs = [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]];
+      g.lineWidth = 3; g.lineCap = 'round';
+      segs.forEach((s, i) => {
+        const c = v.neon[i % v.neon.length], pulse = 0.75 + 0.25 * Math.sin(now / 900 + i);
+        g.strokeStyle = c; g.globalAlpha = 0.55 * pulse; g.shadowColor = c; g.shadowBlur = 18;
+        g.beginPath(); g.moveTo(s[0], s[1]); g.lineTo(s[2], s[3]); g.stroke();
+      });
+      g.globalAlpha = 1; g.shadowBlur = 0;
+    }
+    g.restore();
+  }
+  g.restore();
+  // neon signs hang on the far wall and stay bright whatever the lighting
+  for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'neonsign') {
+    if (!inView(f.x - 120, f.y - 60, f.x + 120, f.y + 60, 0)) continue;
+    const down = f.y < r.y + r.h / 2, p = P(f.x, f.y + (down ? 30 : -30), WALL_H - 4);
+    const buzz = Math.sin(now / 37 + f.x) > 0.985 ? 0.45 : 1; // the odd flicker
+    g.save(); g.font = `800 ${Math.round(24 * p.k)}px ${theme.font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const tw = g.measureText(f.text).width + 26 * p.k, th = 38 * p.k;
+    g.fillStyle = 'rgba(16,14,22,0.92)'; rr(p.x - tw / 2, p.y - th / 2, tw, th, 6 * p.k); g.fill(); // the backboard
+    g.globalAlpha = buzz;
+    glowText(f.text, p.x, p.y, f.color);
+    g.restore();
+  }
+}
+function glowText(t, x, y, c) {
+  g.shadowColor = c; g.shadowBlur = 24; g.strokeStyle = c; g.lineWidth = 4; g.strokeText(t, x, y);
+  g.shadowBlur = 8; g.fillStyle = '#fff'; g.fillText(t, x, y); g.shadowBlur = 0;
 }
 
 function resize() {
@@ -242,6 +333,8 @@ function drawItem(f) {
       g.shadowBlur = 0;
       break;
     }
+    case 'fireplace': drawFireplace(f); break;
+    case 'piano': drawPiano(f); break;
     case 'shuffleboard': Shuffle.draw(f); break;
     case 'pooltable': Pool.draw(f); break;
     case 'bar': {
@@ -251,10 +344,73 @@ function drawItem(f) {
       g.fillStyle = lighten(c, 0.75); g.font = `700 ${Math.round(13 * p.k)}px ${T.font}`;
       g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText('BAR', p.x + f.w / 2 * p.k, p.y + (f.h / 2 + 5) * p.k);
+      Drinks.draw(f);
       break;
     }
   }
 }
+// Stone fireplace against the far wall; the opening faces into the room ('down' or 'up').
+function drawFireplace(f) {
+  const now = performance.now(), down = f.facing !== 'up', front = down ? f.y + f.h : f.y;
+  const dir = down ? 1 : -1;
+  // hearth slab on the floor in front
+  const hp = P(f.x - 14, down ? front : front - 26, 1);
+  g.fillStyle = '#5d5651'; rr(hp.x, hp.y, (f.w + 28) * hp.k, 26 * hp.k, 4 * hp.k); g.fill();
+  box(f.x, f.y, f.w, f.h, 0, 58, '#9b918a', '#6f6762', 3);
+  // mantel shelf
+  box(f.x - 8, down ? f.y + f.h - 12 : f.y, f.w + 16, 12, 58, 64, '#6b4f38', '#4a3626', 2);
+  // the opening: dark firebox, logs and flames, drawn just in front of the stone
+  const ox = f.x + 22, ow = f.w - 44, oy = down ? front - 4 : front - 10;
+  const op = P(ox, oy, 2);
+  g.fillStyle = '#1d1512'; rr(op.x, op.y, ow * op.k, 14 * op.k, 3 * op.k); g.fill();
+  for (let i = 0; i < 2; i++) {
+    const lp = P(ox + 10 + i * 18, oy + 4 + dir * 2, 6);
+    g.fillStyle = '#5a3a22'; rr(lp.x, lp.y, (ow - 38) * lp.k, 6 * lp.k, 3 * lp.k); g.fill();
+  }
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 7; i++) {
+    const t = now / 1000, fx = ox + ow * (0.15 + 0.7 * i / 6) + Math.sin(t * 7 + i * 2.1) * 3;
+    const hgt = 18 + 10 * Math.abs(Math.sin(t * (5 + i) + i * 1.7)), b = P(fx, oy + 6 + dir * 4, 6), tp = P(fx, oy + 6 + dir * 4, 6 + hgt);
+    const gr = g.createLinearGradient(b.x, b.y, tp.x, tp.y - hgt * 0.6);
+    gr.addColorStop(0, 'rgba(255,220,120,0.95)'); gr.addColorStop(0.5, 'rgba(255,130,40,0.8)'); gr.addColorStop(1, 'rgba(200,40,10,0)');
+    g.fillStyle = gr; g.shadowColor = '#ff8a2a'; g.shadowBlur = 12;
+    g.beginPath(); g.ellipse((b.x + tp.x) / 2, (b.y + tp.y) / 2 - dir * hgt * 0.15, 6 * b.k, (hgt * 0.45 + 4) * b.k, 0, 0, Math.PI * 2); g.fill();
+  }
+  g.restore();
+}
+
+// Grand piano: keyboard along the bottom edge (the player stands below it), curved body above.
+function pianoOutline(f, z) {
+  const p = P(f.x, f.y, z), k = p.k, w = f.w * k, h = f.h * k, x = p.x, y = p.y, kb = 20 * k;
+  g.beginPath();
+  g.moveTo(x, y + h - kb); g.lineTo(x, y + 10 * k); g.quadraticCurveTo(x, y, x + 20 * k, y);
+  g.lineTo(x + w * 0.42, y); g.bezierCurveTo(x + w * 0.66, y, x + w * 0.6, y + h * 0.42, x + w, y + h * 0.55);
+  g.lineTo(x + w, y + h - kb); g.closePath();
+}
+function drawPiano(f) {
+  const T = theme;
+  for (const [lx, ly] of [[10, f.h - 26], [f.w - 10, f.h - 26], [f.w * 0.3, 12]]) cyl(f.x + lx, f.y + ly, 5, 0, 30, '#1a1a1e');
+  // keyboard case and keys
+  box(f.x, f.y + f.h - 22, f.w, 22, 22, 30, '#151518', '#0c0c0e', 3);
+  const kp = P(f.x + 5, f.y + f.h - 19, 31), n = 14, kw = (f.w - 10) / n;
+  g.fillStyle = '#f6f2e8'; rr(kp.x, kp.y, (f.w - 10) * kp.k, 14 * kp.k, 1.5 * kp.k); g.fill();
+  g.strokeStyle = 'rgba(0,0,0,0.25)'; g.lineWidth = 1;
+  for (let i = 1; i < n; i++) { g.beginPath(); g.moveTo(kp.x + i * kw * kp.k, kp.y); g.lineTo(kp.x + i * kw * kp.k, kp.y + 14 * kp.k); g.stroke(); }
+  g.fillStyle = '#111';
+  for (let i = 0; i < n; i++) if ([0, 1, 3, 4, 5].includes(i % 7) && i < n - 1) g.fillRect(kp.x + (i + 0.68) * kw * kp.k, kp.y, kw * 0.62 * kp.k, 8 * kp.k);
+  const lit = typeof Piano !== 'undefined' && Piano.lit ? Piano.lit(f) : null; // keys someone is pressing
+  if (lit) for (const i of lit) { g.fillStyle = 'rgba(255,200,90,0.6)'; g.fillRect(kp.x + i * kw * kp.k, kp.y, kw * kp.k, 14 * kp.k); }
+  // body: slices up the side, then the glossy lid
+  g.fillStyle = '#0d0d10';
+  for (let z = 28; z < 42; z += 4) { pianoOutline({ ...f, h: f.h - 2 }, z); g.fill(); }
+  pianoOutline({ ...f, h: f.h - 2 }, 42); g.fillStyle = '#1c1c22'; g.fill(); finish('#1c1c22');
+  const hl = P(f.x + 14, f.y + 10, 42);
+  g.fillStyle = 'rgba(255,255,255,0.10)'; rr(hl.x, hl.y, f.w * 0.35 * hl.k, 6 * hl.k, 3 * hl.k); g.fill();
+  // music stand
+  const sp = P(f.x + f.w * 0.3, f.y + f.h - 30, 50);
+  g.fillStyle = '#26262c'; rr(sp.x, sp.y, f.w * 0.4 * sp.k, 5 * sp.k, 2 * sp.k); g.fill();
+}
+
 function itemBounds(f) {
   if (f.shape === 'circle') { const r = f.r + (f.reach || 0); return [f.x - r, f.y - r, f.x + r, f.y + r]; }
   return f.kind === 'bar' ? [f.x, f.y, f.x + f.w, f.y + f.h + 32] : [f.x, f.y, f.x + f.w, f.y + f.h];
@@ -430,9 +586,8 @@ function draw(now, dt = 0.016) {
   viewZ += (want.z - viewZ) * ease;
   if (Math.abs(viewZ - 1) < 0.002 && !Shuffle.view() && !Pool.view()) viewZ = 1;
   viewW = innerWidth / viewZ; viewH = innerHeight / viewZ; camX = me.x + viewOX; camY = me.y + viewOY;
-  const here = roomAt(me.x, me.y), look = (here && here.style) || myTheme;
-  if (look !== themeKey) { startFade(); applyTheme(look); }
-  const T = theme, myRoom = here;
+  if (themeKey !== myTheme) applyTheme(myTheme);
+  const T = theme, myRoom = roomAt(me.x, me.y);
   g.fillStyle = T.outside; g.fillRect(0, 0, innerWidth, innerHeight);
   g.save(); g.translate(innerWidth / 2, innerHeight / 2); g.scale(viewZ, viewZ); g.translate(-camX, -camY);
 
@@ -462,7 +617,7 @@ function draw(now, dt = 0.016) {
     } });
   }
   for (const f of [...world.lobby.furniture, ...world.rooms.flatMap(r => r.furniture)]) {
-    if (f.kind === 'rug') continue;
+    if (f.kind === 'rug' || f.kind === 'neonsign') continue;
     const b = itemBounds(f);
     if (!inView(...b)) continue;
     items.push({ d: distTo(...b), f: () => drawItem(f) });
@@ -514,7 +669,12 @@ function draw(now, dt = 0.016) {
     g.fillStyle = theme.ui.bg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, p.x, p.y + 1);
   }
   g.restore();
-  if (T.dark) drawDarkness();
+  drawLighting(now);
+  g.save(); g.translate(innerWidth / 2, innerHeight / 2); g.scale(viewZ, viewZ); g.translate(-camX, -camY);
+  drawGlows(now);
+  if (typeof Piano !== 'undefined') Piano.drawNotes(now);
+  g.restore();
+  Drinks.post(now);
   drawMinimap(now);
   drawFade(now);
 }

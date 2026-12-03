@@ -154,34 +154,97 @@ def place_pooltable(rnd, inner, keep):
     return None
 
 
-# Each room's name picks its look: when you walk in, the whole view switches to that style.
-ROOM_STYLE = {"Studio": "moody", "Jazz Lounge": "moody", "Wine Cellar": "moody", "Pool Hall": "moody",
-              "Game Room": "neon", "Record Shop": "neon", "Observatory": "pixel",
-              "Map Room": "blueprint", "Workshop": "blueprint",
-              "The Library": "cozy", "Fireside Den": "cozy", "Tea Room": "cozy", "Greenhouse": "toy"}
+# Each room has its own lighting: how dark it is, the colour of its shadows, and any neon glow.
+# (The rest of the space keeps whatever style you've picked.)
+ROOM_VIBE = {
+    "Jazz Lounge": {"dark": 0.5, "tint": "warm"},
+    "Pool Hall": {"dark": 0.55, "tint": "warm", "neon": ["#ff4fa3", "#00e5ff"], "signs": ["POOL", "8 BALL", "CUES"]},
+    "Fireside Den": {"dark": 0.5, "tint": "warm"},
+    "Wine Cellar": {"dark": 0.55, "tint": "warm"},
+    "Studio": {"dark": 0.45, "tint": "warm"},
+    "Game Room": {"dark": 0.4, "tint": "cool", "neon": ["#00e5ff", "#b46cff"], "signs": ["GAME ON", "ARCADE"]},
+    "Record Shop": {"dark": 0.35, "tint": "cool", "neon": ["#ff4fa3", "#ffb347"], "signs": ["VINYL", "LIVE"]},
+    "Observatory": {"dark": 0.6, "tint": "cool"},
+    "The Library": {"dark": 0.3, "tint": "warm"},
+    "Tea Room": {"dark": 0.15, "tint": "warm"},
+    "Map Room": {"dark": 0.25, "tint": "warm"},
+    "Workshop": {"dark": 0.2, "tint": "warm"},
+    "Greenhouse": {"dark": 0.0, "tint": "warm"},
+}
+# Every space has these rooms (plus the Game Room and Pool Hall); the last room is a random one.
+FEATURED = ["Jazz Lounge", "Fireside Den", "Greenhouse"]
+
+
+def on_far_wall(room, row):
+    """The y of the wall opposite the door (rooms on the top row have their door at the bottom)."""
+    return room[1] + WALL if row == 0 else room[1] + ROOM_H - WALL
+
+
+def place_fireplace(rnd, inner, keep, room, row):
+    w, h = 130, 36
+    for _ in range(200):
+        x = rnd.uniform(inner[0] + 40, inner[0] + inner[2] - w - 40)
+        y = on_far_wall(room, row) if row == 0 else on_far_wall(room, row) - h
+        if any(overlaps((x, y, w, h), k) for k in keep):
+            continue
+        # keep the hearth clear so you can stand by the fire
+        keep.append((x - 30, y + h, w + 60, 110) if row == 0 else (x - 30, y - 110, w + 60, 110))
+        return {"kind": "fireplace", "shape": "rect", "x": x, "y": y, "w": w, "h": h, "facing": "down" if row == 0 else "up",
+                "solid": True}
+    return None
+
+
+def place_piano(rnd, inner, keep):
+    w, h, m = 120, 96, 60
+    for _ in range(200):
+        x = rnd.uniform(inner[0] + m, inner[0] + inner[2] - w - m)
+        y = rnd.uniform(inner[1] + m, inner[1] + inner[3] - h - m)
+        if any(overlaps((x, y, w, h), k) for k in keep):
+            continue
+        keep.append((x - m, y - m, w + 2 * m, h + 2 * m))
+        return {"kind": "piano", "shape": "rect", "x": x, "y": y, "w": w, "h": h, "solid": True}
+    return None
+
+
+def neon_signs(rnd, room, row, vibe):
+    """Glowing signs mounted on the wall opposite the door (decoration only)."""
+    texts = rnd.sample(vibe["signs"], min(2, len(vibe["signs"])))
+    y = room[1] + WALL / 2 if row == 0 else room[1] + ROOM_H - WALL / 2
+    slots = [room[0] + room[2] * f for f in ((0.3, 0.72) if len(texts) == 2 else (0.5,))]
+    return [{"kind": "neonsign", "shape": "rect", "x": sx, "y": y, "w": 0, "h": 0, "text": t,
+             "color": vibe["neon"][i % len(vibe["neon"])], "solid": False} for i, (sx, t) in enumerate(zip(slots, texts))]
+
+
+def make_bigplant(rnd, a):
+    x, y = rand_pt(rnd, a)
+    return {"kind": "plant", "shape": "circle", "x": x, "y": y, "r": rnd.randint(24, 34), "reach": 6, "solid": True}
 
 
 def gen_world(seed=None):
     rnd = random.Random(seed)
-    names = rnd.sample(ROOM_NAMES, len(ROOM_NAMES))
     rooms, lobby_keepout = [], []
     cuts_by_row = []
     for row in (0, 1):
-        n = rnd.choice([2, 3, 3])
+        n = 3
         cuts_by_row.append([0] + [round(i * W / n + rnd.randint(-120, 120)) for i in range(1, n)] + [W])
-    # the widest room becomes the Game Room (shuffleboard), the next widest the Pool Hall
+    # the widest room becomes the Game Room (shuffleboard), the next widest the Pool Hall; the rest
+    # are the featured rooms plus one random one
     by_width = sorted(((row, i) for row in (0, 1) for i in range(len(cuts_by_row[row]) - 1)),
                       key=lambda ri: cuts_by_row[ri[0]][ri[1] + 1] - cuts_by_row[ri[0]][ri[1]], reverse=True)
-    widest, pool_at = by_width[0], by_width[1]
-    for special in ("Game Room", "Pool Hall"):
-        if special in names:
-            names.remove(special)
+    extra = rnd.choice([n for n in ROOM_NAMES if n not in FEATURED + ["Game Room", "Pool Hall"]])
+    rest = FEATURED + [extra]
+    rnd.shuffle(rest)
+    name_at = {by_width[0]: "Game Room", by_width[1]: "Pool Hall"}
+    for slot, name in zip(by_width[2:], rest):
+        name_at[slot] = name
     for row in (0, 1):
         cuts = cuts_by_row[row]
         n = len(cuts) - 1
         y = 0 if row == 0 else H - ROOM_H
         for i in range(n):
             x, w = cuts[i], cuts[i + 1] - cuts[i]
+            name = name_at[(row, i)]
+            vibe = ROOM_VIBE.get(name, {"dark": 0.15, "tint": "warm"})
             dx = rnd.randint(x + 90, x + w - 90 - DOOR)
             dy = y + ROOM_H - WALL if row == 0 else y
             if row == 0:  # door on the bottom wall, facing the lobby
@@ -191,32 +254,50 @@ def gen_world(seed=None):
                 keep = [(dx - 40, dy, DOOR + 80, 150 + WALL)]
                 lobby_keepout.append((dx - 40, dy - 160, DOOR + 80, 160))
             inner = (x + WALL + 6, y + WALL + 6, w - 2 * WALL - 12, ROOM_H - 2 * WALL - 12)
+            room_box = (x, y, w, ROOM_H)
             furniture = []
-            game_room = (row, i) == widest
-            pool_room = (row, i) == pool_at
-            if game_room:
-                t = place_shuffleboard(rnd, inner, keep)
-                if t:
-                    furniture.append(t)
-            if pool_room:  # the pool table needs more of the room, so leave a narrower path from the door
+            special = None
+            if name == "Game Room":
+                special = place_shuffleboard(rnd, inner, keep)
+            elif name == "Pool Hall":  # the pool table needs more of the room, so leave a narrower path from the door
                 keep[0] = (dx - 40, dy - 110, DOOR + 80, 110 + WALL) if row == 0 else (dx - 40, dy, DOOR + 80, 110 + WALL)
-                t = place_pooltable(rnd, inner, keep)
-                if t:
-                    furniture.append(t)
-            if rnd.random() < 0.8:
-                place(rnd, inner, furniture, make_rug, keep)
-            for _ in range(rnd.randint(1, 2)):
-                place(rnd, inner, furniture, make_shelf, keep, pad=20)
-            for _ in range(rnd.randint(3, 5)):
-                place(rnd, inner, furniture, rnd.choice([make_table, make_table, make_sofa, make_sofa, make_armchair]), keep)
-            for _ in range(rnd.randint(1, 3)):
-                place(rnd, inner, furniture, make_plant, keep, pad=30)
-            for _ in range(rnd.randint(1, 2)):
+                special = place_pooltable(rnd, inner, keep)
+            elif name == "Fireside Den":
+                special = place_fireplace(rnd, inner, keep, room_box, row)
+            elif name == "Jazz Lounge":
+                special = place_piano(rnd, inner, keep)
+            if special:
+                furniture.append(special)
+            if vibe.get("signs"):
+                furniture += neon_signs(rnd, room_box, row, vibe)
+
+            if name == "Greenhouse":  # a jungle: big leafy plants everywhere, a couple of places to sit
+                for _ in range(rnd.randint(5, 7)):
+                    place(rnd, inner, furniture, make_bigplant, keep, pad=24)
+                for _ in range(rnd.randint(12, 16)):
+                    place(rnd, inner, furniture, make_plant, keep, pad=16)
+                for _ in range(rnd.randint(1, 2)):
+                    place(rnd, inner, furniture, rnd.choice([make_table, make_armchair]), keep)
+            else:
+                if rnd.random() < 0.8 or name == "Fireside Den":
+                    place(rnd, inner, furniture, make_rug, keep)
+                if name != "Fireside Den":
+                    for _ in range(rnd.randint(1, 2)):
+                        place(rnd, inner, furniture, make_shelf, keep, pad=20)
+                seats = [make_sofa, make_armchair, make_armchair] if name == "Fireside Den" else \
+                        [make_table, make_table, make_sofa, make_sofa, make_armchair]
+                for _ in range(rnd.randint(3, 5)):
+                    place(rnd, inner, furniture, rnd.choice(seats), keep)
+                for _ in range(rnd.randint(1, 3)):
+                    place(rnd, inner, furniture, make_plant, keep, pad=30)
+            # dim rooms get more lamps, so they're cosy rather than just dark
+            lamps = rnd.randint(2, 3) if vibe["dark"] >= 0.4 else rnd.randint(0 if name == "Greenhouse" else 1, 2)
+            for _ in range(lamps):
                 place(rnd, inner, furniture, make_lamp, keep, pad=40)
-            name = "Game Room" if game_room else "Pool Hall" if pool_room else names[len(rooms)]
             rooms.append({
-                "id": f"r{len(rooms)}", "name": name, "style": ROOM_STYLE.get(name), "x": x, "y": y, "w": w, "h": ROOM_H,
-                "floor": rnd.choice(FLOORS), "door": {"x": dx, "y": dy, "w": DOOR, "h": WALL},
+                "id": f"r{len(rooms)}", "name": name, "vibe": vibe, "x": x, "y": y, "w": w, "h": ROOM_H,
+                "floor": "#e6efe8" if name == "Greenhouse" else rnd.choice(FLOORS),
+                "door": {"x": dx, "y": dy, "w": DOOR, "h": WALL},
                 "furniture": furniture,
             })
 
