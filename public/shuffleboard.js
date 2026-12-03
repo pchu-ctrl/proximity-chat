@@ -12,7 +12,9 @@ const Shuffle = (() => {
 
   function init(game, consts) {
     C = consts;
+    table = room = null;
     for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'shuffleboard') { table = f; room = r; }
+    if (!table) table = world.lobby.furniture.find(f => f.kind === 'shuffleboard') || null; // out in the open
     setState(game);
   }
   function setState(game) { state = game; anim = null; renderPanel(true); }
@@ -108,7 +110,13 @@ const Shuffle = (() => {
   const mySeat = () => state ? state.seats.indexOf(me.id) : -1;
   const throwSpot = () => ({ x: table.x + C.START, y: table.y + C.W / 2 });
   // only people in the Game Room itself (not just the other side of its wall) see the game
-  function nearTable() { return !!table && roomAt(me.x, me.y) === room; }
+  // in its own room: anywhere in that room. Out in the open: within a few steps of the table
+  function nearTable() {
+    if (!table || roomAt(me.x, me.y) !== room) return false;
+    if (room) return true;
+    const dx = Math.max(table.x - me.x, 0, me.x - table.x - table.w), dy = Math.max(table.y - me.y, 0, me.y - table.y - table.h);
+    return Math.hypot(dx, dy) < 380;
+  }
   const canThrow = () => state && table && !anim && (state.phase === 'playing' || state.phase === 'scored')
     && state.seats[state.turn] === me.id;
   const onScreen = (x, y, z) => { const p = P(x, y, z); return toScreen(p.x, p.y); };

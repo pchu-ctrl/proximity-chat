@@ -169,8 +169,8 @@ function drawGlows(now) {
     g.restore();
   }
   for (const a of world.areas || []) {
-    if (!inView(a.x, a.y, a.x + a.w, a.y + a.h, 0)) continue;
-    const v = a.vibe || {};
+    if (!a.vibe || !inView(a.x, a.y, a.x + a.w, a.y + a.h, 0)) continue; // (floor patches have no light of their own)
+    const v = a.vibe;
     g.save(); g.beginPath(); g.rect(a.x, a.y, a.w, a.h); g.clip();
     if (v.dark) {
       g.globalCompositeOperation = 'multiply';
@@ -183,15 +183,44 @@ function drawGlows(now) {
         const k = flicker(now, 2);
         glow(f.x, f.y, 250 * (0.95 + 0.05 * k), '255,120,40', 0.32 * k);
         glow(f.x, f.y, 80, '255,200,100', 0.3 * k);
-      } else if (f.kind === 'island') for (const fx of [0.25, 0.75]) glow(f.x + f.w * fx, f.y + f.h / 2, 150, '255,200,120', 0.12);
+      } else if (f.kind === 'fireplace') {
+        const fy = f.facing === 'up' ? f.y - 10 : f.y + f.h + 10, k = flicker(now);
+        glow(f.x + f.w / 2, fy, 300 * (0.95 + 0.05 * k), '255,120,40', 0.30 * k);
+        glow(f.x + f.w / 2, fy, 110, '255,190,90', 0.25 * k);
+      } else if (f.kind === 'lamp' && (v.dark || 0) >= 0.3) glow(f.x, f.y, 150, '255,190,110', 0.10);
+      else if (f.kind === 'island') for (const fx of [0.25, 0.75]) glow(f.x + f.w * fx, f.y + f.h / 2, 150, '255,200,120', 0.12);
       else if (f.kind === 'diningtable') glow(f.x + f.w / 2, f.y + f.h / 2, 200, '255,190,110', 0.14);
     }
     g.restore();
   }
+  // open plan: areas with their own colour (a cool wash round the games, neon along the wall behind)
+  for (const z of world.zones || []) {
+    const v = z.vibe || {}, [zx, zy, zw, zh] = z.rect;
+    if (!inView(zx - 100, zy - 100, zx + zw + 100, zy + zh + 100, 0)) continue;
+    if (v.tint === 'cool') {
+      g.globalCompositeOperation = 'multiply';
+      const R = Math.max(zw, zh) * 0.6, gr = g.createRadialGradient(zx + zw / 2, zy + zh / 2, R * 0.2, zx + zw / 2, zy + zh / 2, R);
+      gr.addColorStop(0, 'rgba(150,175,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,1)');
+      g.globalAlpha = 0.35; g.fillStyle = gr; g.fillRect(zx - 100, zy - 100, zw + 200, zh + 200); g.globalAlpha = 1;
+      g.globalCompositeOperation = 'lighter';
+    }
+    if (v.neon && z.strip) {
+      const [x0, y, x1] = z.strip, mid = (x0 + x1) / 2;
+      g.lineWidth = 3; g.lineCap = 'round';
+      [[x0, mid - 10], [mid + 10, x1]].forEach(([a, b], i) => {
+        const c = v.neon[i % v.neon.length];
+        g.strokeStyle = c; g.globalAlpha = 0.6 * (0.75 + 0.25 * Math.sin(now / 900 + i)); g.shadowColor = c; g.shadowBlur = 18;
+        g.beginPath(); g.moveTo(a, y); g.lineTo(b, y); g.stroke();
+      });
+      g.globalAlpha = 1; g.shadowBlur = 0;
+    }
+  }
   g.restore();
   drawStringLights(now);
   // neon signs hang on the far wall and stay bright whatever the lighting
-  for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'neonsign') {
+  const signs = [...world.rooms.flatMap(r => r.furniture.filter(f => f.kind === 'neonsign').map(f => [f, r])),
+    ...world.lobby.furniture.filter(f => f.kind === 'neonsign').map(f => [f, { y: 0, h: world.h }])];
+  for (const [f, r] of signs) {
     if (!inView(f.x - 120, f.y - 60, f.x + 120, f.y + 60, 0)) continue;
     const down = f.y < r.y + r.h / 2, p = P(f.x, f.y + (down ? 30 : -30), WALL_H - 4);
     const buzz = Math.sin(now / 37 + f.x) > 0.985 ? 0.45 : 1; // the odd flicker

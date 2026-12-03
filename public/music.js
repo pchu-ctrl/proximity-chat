@@ -26,6 +26,7 @@ const Music = (() => {
   const LABEL = { jazz: 'jazz', lofi: 'lo-fi', ambient: 'ambient', chip: 'chiptune', folk: 'acoustic' };
   const TEMPO = { jazz: 100, lofi: 78, ambient: 62, chip: 118, folk: 88 };
   const LEVEL = { jazz: 0.9, lofi: 0.95, ambient: 1.1, chip: 0.6, folk: 0.95 };
+  const ZONE_FADE = 420;     // open plan: how far past an area's edge its music carries
   const MASTER = 0.28;      // music sits well under voices (halved after feedback it was too loud)
   const KEYS = [0, -3, 2, -5, 5, -2, 3, -4];
 
@@ -60,7 +61,9 @@ const Music = (() => {
     master = ac.createGain(); master.gain.value = enabled ? MASTER : 0; master.connect(ac.destination);
     noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    world.rooms.forEach((r, i) => {
+    // music comes from the party rooms (not the quiet snugs) and, in the open plan, from each area
+    const sources = [...world.rooms.filter(r => !r.quiet), ...(world.zones || []).map(z => ({ ...z, zone: true }))];
+    sources.forEach((r, i) => {
       const style = STYLE_FOR[r.name] || ['jazz', 'lofi', 'ambient', 'chip', 'folk'][i % 5];
       const out = ac.createGain(); out.gain.value = TRACKS[r.name] ? TRACK_LEVEL : LEVEL[style];
       const filter = ac.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 18000;
@@ -81,7 +84,14 @@ const Music = (() => {
     for (const R of rooms.values()) {
       const r = R.room;
       let v = 0, muffled = false, pan = 0;
-      if (here === r) v = 1;
+      if (r.zone) {
+        // an area of the open room: full near its middle, fading to nothing a few groups away,
+        // and only a murmur from inside a snug
+        const dx = r.x - x, dy = r.y - y, d = Math.hypot(dx, dy);
+        v = d < r.r ? 1 : Math.max(0, 1 - (d - r.r) / ZONE_FADE) ** 1.6;
+        if (here) { v *= 0.12; muffled = true; }
+        pan = Math.max(-0.8, Math.min(0.8, dx / 500));
+      } else if (here === r) v = 1;
       else if (doors[r.id]) {
         const dx = r.door.x + r.door.w / 2 - x, dy = r.door.y + r.door.h / 2 - y;
         // spills out of the doorway, but fades within a few steps so the lobby isn't a jukebox

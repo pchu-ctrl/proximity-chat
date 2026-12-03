@@ -12,7 +12,9 @@ const Pool = (() => {
 
   function init(st, consts) {
     C = consts;
+    table = room = null;
     for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'pooltable') { table = f; room = r; }
+    if (!table) table = world.lobby.furniture.find(f => f.kind === 'pooltable') || null; // out in the open
     setState(st);
   }
   function setState(st) { state = st; anim = null; renderPanel(true); }
@@ -118,7 +120,8 @@ const Pool = (() => {
     return Math.hypot(dx, dy);
   }
   // only people in the Pool Hall itself (not just the other side of its wall) see the game
-  function near() { return !!table && roomAt(me.x, me.y) === room; }
+  // (out in the open, rather than in its own room: within a few steps of the table)
+  function near() { return !!table && roomAt(me.x, me.y) === room && (!!room || distToTable() < 380); }
   const myTurn = () => state && table && !anim && state.phase === 'playing' && state.seats[state.turn] === me.id;
   const cue = () => (anim ? anim.balls : state.balls).find(b => b.n === 0);
   const REACH = 150; // how close you need to stand to take a shot

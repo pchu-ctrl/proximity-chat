@@ -280,9 +280,12 @@ function buildSolids() {
       { x: r.x, y: r.y, w: T, h: r.h }, { x: r.x + r.w - T, y: r.y, w: T, h: r.h },
     ];
     for (const wl of walls) {
-      if (wl.h === T && wl.y === d.y) { // the wall with the doorway: split it around the gap
+      if (d.w > d.h && wl.h === T && wl.y === d.y) { // the wall with the doorway: split it around the gap
         solids.push({ shape: 'rect', x: wl.x, y: wl.y, w: d.x - wl.x, h: T });
         solids.push({ shape: 'rect', x: d.x + d.w, y: wl.y, w: wl.x + wl.w - d.x - d.w, h: T });
+      } else if (d.h > d.w && wl.w === T && wl.x === d.x) { // a doorway in a side wall
+        solids.push({ shape: 'rect', x: wl.x, y: wl.y, w: T, h: d.y - wl.y });
+        solids.push({ shape: 'rect', x: wl.x, y: d.y + d.h, w: T, h: wl.y + wl.h - d.y - d.h });
       } else solids.push({ shape: 'rect', ...wl });
     }
     for (const f of r.furniture) if (f.solid) solids.push(f);

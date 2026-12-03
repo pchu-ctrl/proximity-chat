@@ -316,9 +316,9 @@ def place_lounge(rnd, area, placed, keep, facing=None, at=None):
     return place_group(rnd, area, placed, keep, items, size, at)
 
 
-def place_nook(rnd, area, placed, keep):
+def place_nook(rnd, area, placed, keep, sides=("top", "bottom", "left", "right")):
     for _ in range(4):
-        side = rnd.choice(["top", "bottom", "left", "right"])
+        side = rnd.choice(sides)
         items, (gw, gh) = nook(rnd, side)
 
         def at(rnd, gw, gh, side=side):
@@ -451,7 +451,7 @@ AREA_VIBE = {
 }
 
 
-def gen_world(seed=None):
+def gen_house(seed=None):
     rnd = random.Random(seed)
     Y0, Y1 = ROOM_H, H - ROOM_H          # the shared middle of the house
     c1 = rnd.randint(560, 660)            # hall | kitchen
@@ -590,6 +590,165 @@ def gen_world(seed=None):
 
     return {"w": W, "h": H, "wall": WALL, "rooms": rooms, "walls": walls, "areas": areas,
             "lobby": {"x": hall["x"] + WALL, "y": hall["y"], "w": hall["w"] - WALL, "h": hall["h"], "furniture": common}}
+
+
+
+# ---------------------------------------------------------------- the open plan
+# One big room, so the only thing between you and anyone else is distance. It's split into areas by
+# what's in them (and the floor underneath), not by walls: a library corner, the fireside, the pool
+# table, the shuffleboard, the jazz corner with the piano, and the kitchen island in the middle where
+# the drinks are. Each area has its own music, which fades as you walk away from it. For a private
+# chat there are three small snugs with doors: one at each end and one in the middle of the top wall.
+OPEN_W, OPEN_H = 2800, 1700
+SNUG_W, SNUG_H = 340, 360
+ZONE_VIBE = {
+    "Pool Hall": {"tint": "warm", "neon": ["#ff4fa3", "#00e5ff"], "signs": ["POOL", "8 BALL", "CUES"]},
+    "Game Room": {"tint": "cool", "neon": ["#00e5ff", "#b46cff"], "signs": ["GAME ON", "ARCADE"]},
+    "Fireside Den": {"tint": "warm"},
+    "The Library": {"tint": "warm"},
+    "Jazz Lounge": {"tint": "warm"},
+}
+ZONE_FLOOR = {"Pool Hall": "#ebe5f1", "Game Room": "#e3edf0", "Fireside Den": "#f0e1dc",
+              "The Library": "#f5edd6", "Jazz Lounge": "#e9ecdf", "Kitchen": "#e3edf0"}
+
+
+def gen_open(seed=None):
+    rnd = random.Random(seed)
+    Wd, Hd = OPEN_W, OPEN_H
+    walls = [{"x": 0, "y": 0, "w": Wd, "h": WALL}, {"x": 0, "y": Hd - WALL, "w": Wd, "h": WALL},
+             {"x": 0, "y": 0, "w": WALL, "h": Hd}, {"x": Wd - WALL, "y": 0, "w": WALL, "h": Hd}]
+    keep_all = []   # paths into the snugs, kept clear in the big room
+
+    # ---- the snugs: small private rooms with doors
+    rooms = []
+
+    def snug(x, y, w, h, door):
+        dx, dy, dw, dh = door
+        rooms.append({"id": f"r{len(rooms)}", "name": "Snug", "quiet": True, "vibe": {"dark": 0.4, "tint": "warm"},
+                      "x": x, "y": y, "w": w, "h": h, "floor": rnd.choice(FLOORS),
+                      "door": {"x": dx, "y": dy, "w": dw, "h": dh}, "furniture": []})
+        return rooms[-1]
+    cy = Hd / 2 + rnd.randint(-60, 60)
+    sy = cy - SNUG_H / 2
+    left = snug(0, sy, SNUG_W, SNUG_H, (SNUG_W - WALL, cy - DOOR / 2, WALL, DOOR))
+    right = snug(Wd - SNUG_W, sy, SNUG_W, SNUG_H, (Wd - SNUG_W, cy - DOOR / 2, WALL, DOOR))
+    mx = Wd / 2 - SNUG_W / 2 + rnd.randint(-80, 80)
+    mid = snug(mx, 0, SNUG_W, SNUG_H - 40, (mx + SNUG_W / 2 - DOOR / 2, SNUG_H - 40 - WALL, DOOR, WALL))
+    keep_all += [(SNUG_W, cy - 100, 160, 200), (Wd - SNUG_W - 160, cy - 100, 160, 200),
+                 (mx + SNUG_W / 2 - 100, SNUG_H - 40, 200, 160)]
+    for r in rooms:
+        inner = (r["x"] + WALL + 6, r["y"] + WALL + 6, r["w"] - 2 * WALL - 12, r["h"] - 2 * WALL - 12)
+        d = r["door"]
+        keep = [(d["x"] - 110, d["y"] - 40, 220 + d["w"], d["h"] + 80)] if d["h"] > d["w"] else \
+               [(d["x"] - 40, d["y"] - 110, d["w"] + 80, 220 + d["h"])]
+        furn = r["furniture"]
+        if not place_lounge(rnd, inner, furn, keep):
+            place(rnd, inner, furn, make_sofa, keep)
+            place(rnd, inner, furn, make_armchair, keep)
+        corner_plants(rnd, inner, furn, keep, 1)
+        free_lamps(rnd, inner, furn, keep, max(0, 1 - sum(f["kind"] == "lamp" for f in furn)))
+
+    # ---- the areas of the big room
+    M = WALL + 8
+    top_y, bot_y = M, Hd - 600 + 20
+    zh = 600 - 20 - M
+    corners = {"TL": (M, top_y, mx - 40 - M, zh), "TR": (mx + SNUG_W + 40, top_y, Wd - M - (mx + SNUG_W + 40), zh),
+               "BL": (M, bot_y, 1080 - M, zh), "BR": (1720, bot_y, Wd - M - 1720, zh)}
+    names = ["The Library", "Fireside Den", "Pool Hall", "Game Room"]
+    rnd.shuffle(names)
+    zone_rect = dict(zip(names, corners.values()))
+    zone_rect["Jazz Lounge"] = (1080, bot_y, 640, zh)
+    common, zones, areas = [], [], []
+    areas.append({"id": "a0", "name": "Hall", "x": 0, "y": 0, "w": Wd, "h": Hd, "floor": "#f3e7d9",
+                  "vibe": {"dark": 0.4, "tint": "warm"}})
+
+    for name, (zx, zy, zw, zh_) in zone_rect.items():
+        top = zy < Hd / 2
+        wall_side = "top" if top else "bottom"
+        area = (zx, zy, zw, zh_)
+        keep = list(keep_all)
+        placed = []
+        if name == "Pool Hall":
+            f = place_pooltable(rnd, area, keep)
+            if f: placed.append(f)
+            for _ in range(2):
+                place(rnd, area, placed, make_hightable, keep, pad=60)
+            against_wall(rnd, area, placed, keep, "bench", (120, 160), 36, sides=(wall_side,))
+        elif name == "Game Room":
+            f = place_shuffleboard(rnd, area, keep)
+            if f: placed.append(f)
+            place_lounge(rnd, area, placed, keep)
+            place(rnd, area, placed, make_hightable, keep, pad=60)
+        elif name == "Fireside Den":
+            w, h = 130, 36
+            fx = zx + zw / 2 - w / 2 + rnd.uniform(-zw * 0.2, zw * 0.2)
+            fy = WALL if top else Hd - WALL - h
+            fire = {"kind": "fireplace", "shape": "rect", "x": fx, "y": fy, "w": w, "h": h,
+                    "facing": "down" if top else "up", "solid": True}
+            placed.append(fire)
+            fc = fx + w / 2
+
+            def at(rnd, gw, gh):
+                gap = rnd.uniform(70, 130)
+                return fc - gw / 2 + rnd.uniform(-50, 50), (fy + h + gap if top else fy - gap - gh)
+            if not place_lounge(rnd, area, placed, keep, "up" if top else "down", at):
+                place_lounge(rnd, area, placed, keep)
+            place_nook(rnd, area, placed, keep, sides=(wall_side,))
+        elif name == "The Library":
+            for _ in range(3):
+                place_nook(rnd, area, placed, keep, sides=(wall_side, "left" if zx < Wd / 2 else "right"))
+            place_lounge(rnd, area, placed, keep)
+            place(rnd, area, placed, make_table, keep, pad=50)
+        elif name == "Jazz Lounge":
+            f = place_piano(rnd, area, keep)
+            if f: placed.append(f)
+            for _ in range(3):
+                place(rnd, area, placed, make_table, keep, pad=50)
+        corner_plants(rnd, area, placed, keep, 1)
+        free_lamps(rnd, area, placed, keep, max(0, 2 - sum(f["kind"] == "lamp" for f in placed)))
+        vibe = ZONE_VIBE[name]
+        if vibe.get("signs"):  # glowing signs on the wall behind the area
+            texts = rnd.sample(vibe["signs"], 2)
+            for i, t in enumerate(texts):
+                placed.append({"kind": "neonsign", "shape": "rect", "x": zx + zw * (0.3 + 0.42 * i),
+                               "y": WALL / 2 if top else Hd - WALL / 2, "w": 0, "h": 0, "text": t,
+                               "color": vibe["neon"][i % 2], "solid": False})
+        common += placed
+        # where the area's music comes from, and a patch of floor that marks it out
+        mus = next((f for f in placed if f["kind"] in ("piano", "fireplace", "pooltable", "shuffleboard")), None)
+        cx_, cy_ = (mus["x"] + mus["w"] / 2, mus["y"] + mus["h"] / 2) if mus else (zx + zw / 2, zy + zh_ / 2)
+        zones.append({"id": f"z{len(zones)}", "name": name, "x": cx_, "y": cy_, "r": 230, "vibe": vibe,
+                      "rect": [zx, zy, zw, zh_], "strip": [zx + 30, WALL + 4 if top else Hd - WALL - 4, zx + zw - 30]})
+        areas.append({"id": f"a{len(areas)}", "name": name, "x": zx - 8, "y": zy - 8 if top else zy, "w": zw + 16,
+                      "h": zh_ + 8, "floor": ZONE_FLOOR[name]})
+
+    # ---- the middle: the kitchen island with the drinks, standing tables round it
+    iw, ih = rnd.randint(300, 360), 70
+    ix, iy = Wd / 2 - iw / 2 + rnd.uniform(-120, 120), Hd / 2 - ih / 2 + rnd.uniform(-30, 30)
+    island = {"kind": "island", "shape": "rect", "x": ix, "y": iy, "w": iw, "h": ih, "solid": True}
+    common.append(island)
+    areas.append({"id": f"a{len(areas)}", "name": "Kitchen", "x": ix - 120, "y": iy - 110, "w": iw + 240, "h": ih + 220,
+                  "floor": ZONE_FLOOR["Kitchen"]})
+    mid_band = (SNUG_W + 40, 620, Wd - 2 * SNUG_W - 80, Hd - 1240)
+    keep = keep_all + [(ix - 30, iy - 70, iw + 60, ih + 140)]
+    for _ in range(rnd.randint(4, 6)):
+        place(rnd, mid_band, common, make_hightable, keep, pad=110)
+    for _ in range(rnd.randint(4, 6)):  # plants along the walls between the areas
+        p = {"kind": "plant", "shape": "circle", "x": rnd.uniform(M + 30, Wd - M - 30), "y": rnd.choice([M + 30, Hd - M - 30]), "r": rnd.randint(18, 24),
+             "reach": 4, "solid": True}
+        if fits([p], (M, M, Wd - 2 * M, Hd - 2 * M), common, keep_all + [(r["x"], r["y"], r["w"], r["h"]) for r in rooms], 40):
+            common.append(p)
+
+    return {"w": Wd, "h": Hd, "wall": WALL, "layout": "open", "rooms": rooms, "walls": walls, "areas": areas,
+            "zones": zones, "lobby": {"x": SNUG_W + 80, "y": 640, "w": Wd - 2 * SNUG_W - 160, "h": Hd - 1280,
+                                      "furniture": common}}
+
+
+LAYOUT = os.environ.get("LAYOUT", "open")   # "open" (one big room) or "house"
+
+
+def gen_world(seed=None):
+    return gen_house(seed) if LAYOUT == "house" else gen_open(seed)
 
 
 # ---------------------------------------------------------------- shuffleboard
@@ -921,8 +1080,8 @@ def pool_action(pid, name, data):
 
 
 def find_table(world):
-    for r in world["rooms"]:
-        for f in r["furniture"]:
+    for r in world["rooms"] + [None]:
+        for f in (r["furniture"] if r else world["lobby"]["furniture"]):
             if f["kind"] == "shuffleboard":
                 return r, f
     return None, None

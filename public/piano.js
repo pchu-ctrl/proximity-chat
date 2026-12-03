@@ -8,7 +8,7 @@ const Piano = (() => {
                  'KeyK', 'KeyO', 'KeyL', 'KeyP', 'Semicolon'];
   const LABELS = ['A', 'W', 'S', 'E', 'D', 'F', 'T', 'G', 'Y', 'H', 'U', 'J', 'K', 'O', 'L', 'P', ';'];
   const BLACK = new Set([1, 3, 6, 8, 10]);
-  let piano = null, room = null, ac = null, bus = null, octave = 0, open = false;
+  let piano = null, room = null, ac = null, bus = null, octave = 0, open = false, musicId = null;
   const notes = [];      // floating ♪ { t, x, color, midi }
   const lit = [];        // recent key presses for the drawn keyboard { midi, t }
   const panel = document.getElementById('piano');
@@ -17,6 +17,9 @@ const Piano = (() => {
     ac = audioCtx;
     piano = null; room = null;
     for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'piano') { piano = f; room = r; }
+    if (!piano) piano = world.lobby.furniture.find(f => f.kind === 'piano') || null; // out in the open
+    const z = (world.zones || []).find(z => z.name === 'Jazz Lounge');
+    musicId = room ? room.id : z && z.id;
     if (!ac || bus) { build(); return; }
     // a touch of room reverb-ish smear: short feedback delay
     bus = ac.createGain(); bus.gain.value = 1;
@@ -67,7 +70,7 @@ const Piano = (() => {
     }
     lit.push({ midi, t: performance.now() });
     if (lit.length > 20) lit.shift();
-    if (typeof Music !== 'undefined' && Music.duck) Music.duck(room.id);
+    if (typeof Music !== 'undefined' && Music.duck && musicId) Music.duck(musicId);
     if (panel) { const el = panel.querySelector(`[data-m="${midi}"]`); if (el) { el.classList.add('on'); setTimeout(() => el.classList.remove('on'), 160); } }
   }
 
