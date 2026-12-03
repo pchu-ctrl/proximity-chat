@@ -118,7 +118,8 @@ const Shuffle = (() => {
   // ---------- aiming: press on the puck or anywhere on the table, pull back, let go ----------
   // (the pull is measured from where you pressed, so on a phone you can start mid-table and
   // still have room to pull)
-  const PULL = 160; // screen pixels of pull for a full-power throw
+  // screen pixels of pull for a full-power throw: shorter on phones so it fits on the screen
+  const pullLength = () => Math.min(160, innerWidth * 0.24);
   function pointerDown(e) {
     if (!canThrow()) return false;
     const s = throwSpot(), sp = onScreen(s.x, s.y, 40);
@@ -138,7 +139,7 @@ const Shuffle = (() => {
     if (len < 14 || dx <= 0) return null;
     let a = Math.atan2(dy, dx);
     a = Math.max(-0.3, Math.min(0.3, a));
-    const power = Math.min(1, len / PULL);
+    const power = Math.min(1, len / pullLength());
     return { a, power, vx: Math.cos(a) * power * C.VMAX, vy: Math.sin(a) * power * C.VMAX };
   }
   cv.addEventListener('pointermove', e => { if (aim && e.pointerId === aim.id) { aim.x = e.clientX; aim.y = e.clientY; } });

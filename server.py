@@ -209,7 +209,7 @@ def gen_world(seed=None):
 # The server runs the physics for every shot and keeps the score, so everyone sees the same game.
 # public/shuffleboard.js runs the same steps, in the same order, to animate the shot.
 SB = {"L": 420, "W": 70, "R": 10, "MU": 300.0, "DT": 1 / 120, "E": 0.9, "START": 30, "FOUL": 250,
-      "VMAX": 600.0, "PUCKS": 4, "TO_WIN": 15}
+      "VMAX": 600.0, "PUCKS": 4, "TO_WIN": 15, "WOBBLE": 0.03, "WOBBLE_ANGLE": 0.02}
 
 
 def sb_step(pucks):
@@ -365,6 +365,14 @@ def game_action(pid, name, data):
         sp = math.sqrt(vx * vx + vy * vy)
         if sp > SB["VMAX"]:
             vx, vy = vx * SB["VMAX"] / sp, vy * SB["VMAX"] / sp
+        # A human hand isn't a machine: wobble the speed and angle a little, so the same pull
+        # doesn't always land in the same spot. (Done here, so everyone sees the same wobble.)
+        wobble = max(-0.07, min(0.07, random.gauss(0, SB["WOBBLE"])))
+        turn = max(-0.05, min(0.05, random.gauss(0, SB["WOBBLE_ANGLE"])))
+        c, sn = math.cos(turn), math.sin(turn)
+        vx, vy = (vx * c - vy * sn) * (1 + wobble), (vx * sn + vy * c) * (1 + wobble)
+        if vx <= 0:
+            return None
         if game["phase"] == "scored":  # first throw of a new round clears the table
             game.update(pucks=[], thrown=[0, 0], result=None, phase="playing")
         s = game["turn"]
