@@ -750,8 +750,56 @@ class Handler(SimpleHTTPRequestHandler):
         pass  # keep the console quiet
 
     def end_headers(self):
-        self.send_header("Cache-Control", "no-store")
+        if not getattr(self, "_cacheable", False):
+            self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def _music(self, path):
+        """Serve a music file, supporting byte ranges: Safari won't play audio without them, and
+        they let players jump into the middle of a track. Tracks never change, so cache them."""
+        name = os.path.basename(path)
+        full = os.path.join(PUBLIC, "music", name)
+        if not name.endswith(".m4a") or not os.path.isfile(full):
+            return self.send_error(404)
+        size = os.path.getsize(full)
+        start, end = 0, size - 1
+        rng = self.headers.get("Range", "")
+        if rng.startswith("bytes="):
+            a, _, b = rng[6:].split(",")[0].partition("-")
+            try:
+                if a:
+                    start, end = int(a), (int(b) if b else size - 1)
+                else:  # "bytes=-N": the last N bytes
+                    start = max(0, size - int(b))
+            except ValueError:
+                start, end = 0, size - 1
+            end = min(end, size - 1)
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+        self._cacheable = True
+        self.send_response(206 if rng else 200)
+        self.send_header("Content-Type", "audio/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "public, max-age=86400")
+        if rng:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        with open(full, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(65536, left))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    return  # the player stopped or skipped ahead
+                left -= len(chunk)
 
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode()
@@ -772,6 +820,8 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/health":
             return self._json({"ok": True, "people": len(peers)})
+        if url.path.startswith("/music/"):
+            return self._music(url.path)
         if url.path != "/poll":
             return super().do_GET()
         q = parse_qs(url.query)

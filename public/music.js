@@ -1,10 +1,22 @@
-// Background music for each side room, generated live with Web Audio. Nothing is downloaded and
-// there's no licensing to worry about: every note is a synthesised tone or noise burst.
+// Background music for each side room.
 //
-// Each room gets a style from its name (Jazz Lounge plays jazz, Greenhouse plays ambient...), in
-// its own key and tempo. Music follows the same rules as voices: full inside the room, quiet and
-// muffled through an open door, silent behind a closed one. Rooms nobody can hear stop playing.
+// Each room plays a real recorded track picked for its name (public/music/, credits in
+// public/credits.html). If a room has no track, or its file won't load, it falls back to music
+// generated live with Web Audio in a matching style.
+//
+// Music follows the same rules as voices: full inside the room, quiet and muffled through an open
+// door, silent behind a closed one. Only the few rooms you can actually hear are playing at once.
 const Music = (() => {
+  const TRACKS = {
+    'Jazz Lounge': 'jazz-lounge', 'Pool Hall': 'pool-hall', 'Wine Cellar': 'wine-cellar', 'Studio': 'studio',
+    'Game Room': 'game-room', 'Record Shop': 'record-shop', 'Observatory': 'observatory', 'Map Room': 'map-room',
+    'Workshop': 'workshop', 'The Library': 'the-library', 'Fireside Den': 'fireside-den', 'Tea Room': 'tea-room',
+    'Greenhouse': 'greenhouse',
+  };
+  const TRACK_LEVEL = 0.75;  // recordings are mastered louder than the generated music
+  const PLAYERS = 3;         // at most this many tracks streaming at once
+  const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+  const players = [];
   const STYLE_FOR = {
     'Jazz Lounge': 'jazz', 'Wine Cellar': 'jazz', 'Record Shop': 'jazz',
     'Studio': 'lofi', 'Tea Room': 'lofi', 'The Library': 'lofi',
@@ -27,6 +39,22 @@ const Music = (() => {
   function label() { if (!btn) return; btn.textContent = enabled ? '🎵 Music on' : '🎵 Music off'; btn.classList.toggle('off', !enabled); }
   label();
 
+  // Called during the Join tap: iPhones only let an audio player start playing if it was first
+  // started during a tap, so we start a few (silently) now and reuse them for every room.
+  function unlock(audioCtx) {
+    if (players.length) return;
+    for (let i = 0; i < PLAYERS; i++) {
+      const el = new Audio();
+      el.loop = true; el.preload = 'auto'; el.playsInline = true;
+      el.src = SILENCE;
+      el.play().then(() => el.pause()).catch(() => {});
+      const node = audioCtx.createMediaElementSource(el);
+      const fade = audioCtx.createGain(); fade.gain.value = 0;
+      node.connect(fade);
+      players.push({ el, fade, room: null });
+    }
+  }
+
   function init(audioCtx, world) {
     ac = audioCtx;
     master = ac.createGain(); master.gain.value = enabled ? MASTER : 0; master.connect(ac.destination);
@@ -34,12 +62,13 @@ const Music = (() => {
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     world.rooms.forEach((r, i) => {
       const style = STYLE_FOR[r.name] || ['jazz', 'lofi', 'ambient', 'chip', 'folk'][i % 5];
-      const out = ac.createGain(); out.gain.value = LEVEL[style];
+      const out = ac.createGain(); out.gain.value = TRACKS[r.name] ? TRACK_LEVEL : LEVEL[style];
       const filter = ac.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 18000;
       const gain = ac.createGain(); gain.gain.value = 0;
       const panner = ac.createStereoPanner();
       out.connect(filter).connect(gain).connect(panner).connect(master);
-      rooms.set(r.id, { room: r, style, out, filter, gain, panner, key: KEYS[i % KEYS.length],
+      const track = TRACKS[r.name] ? `music/${TRACKS[r.name]}.m4a` : null;
+      rooms.set(r.id, { room: r, style, out, filter, gain, panner, key: KEYS[i % KEYS.length], track, pos: Math.random(),
         tempo: TEMPO[style] * (0.95 + ((i * 37) % 10) / 100), active: false, next: 0, step: 0, target: 0, quietSince: 0 });
     });
     setInterval(schedule, 50);
@@ -75,6 +104,31 @@ const Music = (() => {
   }
   if (btn) btn.onclick = toggle;
 
+  // ---- recorded tracks: hand the free players to the rooms you can hear ----
+  function startTrack(R) {
+    const p = players.find(p => !p.room);
+    if (!p) return;
+    p.room = R; R.player = p;
+    p.fade.gain.cancelScheduledValues(ac.currentTime); p.fade.gain.setValueAtTime(0, ac.currentTime);
+    p.fade.connect(R.out);
+    const el = p.el;
+    el.onerror = () => { if (p.room === R) { R.track = null; stopTrack(R); } }; // fall back to generated music
+    el.onloadedmetadata = () => { if (p.room === R && isFinite(el.duration)) el.currentTime = R.pos * el.duration; };
+    el.src = R.track;
+    el.play().then(() => {
+      if (p.room === R) p.fade.gain.setTargetAtTime(1, ac.currentTime, 0.4);
+    }).catch(() => { if (p.room === R) stopTrack(R); });
+  }
+  function stopTrack(R) {
+    const p = R.player;
+    if (!p) return;
+    if (isFinite(p.el.duration) && p.el.duration) R.pos = (p.el.currentTime / p.el.duration) % 1; // resume here later
+    p.el.pause();
+    p.el.onerror = p.el.onloadedmetadata = null;
+    try { p.fade.disconnect(); } catch {}
+    p.room = null; R.player = null;
+  }
+
   // ---- the sequencer: a few notes ahead of time, sixteenth by sixteenth ----
   function schedule() {
     if (!ac) return;
@@ -84,6 +138,11 @@ const Music = (() => {
         if (!R.active) { R.active = true; R.next = t + 0.08; R.step = 0; }
         R.quietSince = t;
       } else if (R.active && t - R.quietSince > 1.5) R.active = false;
+      if (R.track && players.length) { // a recording: play it while you can hear the room
+        if (R.active && !R.player) startTrack(R);
+        if (!R.active && R.player) stopTrack(R);
+        if (R.track) continue; // (if it failed to load, fall through to generated music)
+      }
       if (!R.active) continue;
       const sixteenth = 60 / R.tempo / 4;
       while (R.next < t + 0.3) {
@@ -198,5 +257,5 @@ const Music = (() => {
     },
   };
 
-  return { init, update, toggle, styleLabel: id => LABEL[(rooms.get(id) || {}).style] || 'music' };
+  return { init, unlock, update, toggle, get playing() { return players.map(p => p.room && { room: p.room.room.name, at: Math.round(p.el.currentTime), paused: p.el.paused }); }, styleLabel: id => LABEL[(rooms.get(id) || {}).style] || 'music' };
 })();

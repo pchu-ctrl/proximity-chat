@@ -24,6 +24,8 @@
   #swatches button.on { border-color:var(--ink); }
   #join .go { width:100%; padding:11px; border:0; border-radius:8px; background:var(--ink); color:#fff; font-weight:600; cursor:pointer; }
   #err { color:#c0392b; margin-top:10px; min-height:1em; }
+  #join .credit { margin:12px 0 0; font-size:11px; color:var(--muted); text-align:center; }
+  #join .credit a { color:inherit; }
   .panel { position:fixed; background:var(--panel); border-radius:12px; box-shadow:0 4px 20px #0001; display:none; }
   #hud { top:12px; left:12px; padding:8px 10px; gap:8px; align-items:center; flex-wrap:wrap; max-width:calc(100vw - 24px); }
   #hud button { border:0; background:var(--btn); padding:6px 10px; border-radius:8px; cursor:pointer; }
@@ -76,6 +78,7 @@
     <div id="swatches"></div>
     <button class="go" type="submit">Join the room</button>
     <div id="err"></div>
+    <p class="credit">Music by Kevin MacLeod (CC BY) · <a href="credits.html" target="_blank">credits</a></p>
   </form>
 </div>
 <div id="hud" class="panel">
@@ -89,7 +92,8 @@
   <b>Door</b> E near a door, or click it<br>
   <b>Mute</b> M · <b>Camera</b> V · <b>Music</b> N<br>
   <b>Map</b> click the minimap to walk there<br>
-  <b>Shuffleboard</b> &amp; <b>pool</b>: pull back and let go
+  <b>Shuffleboard</b> &amp; <b>pool</b>: pull back and let go<br>
+  Music by Kevin MacLeod · <a href="credits.html" target="_blank" style="color:inherit">credits</a>
 </div>
 <div id="sb" class="panel"></div>
 <div id="stick"><div class="knob"></div></div>
@@ -163,6 +167,7 @@ document.getElementById('joinForm').onsubmit = async (e) => {
   // after the camera/mic prompt, and waiting on it then hangs forever.
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume().catch(() => {});
+  Music.unlock(ctx); // same reason: iPhones only let music players start during a tap
   try {
     await join();
   } catch (err) {
