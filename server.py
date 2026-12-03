@@ -24,12 +24,14 @@ PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 STALE_AFTER = 30  # seconds without a poll before a peer is dropped
 
 # ---------------------------------------------------------------- world layout
-W, H = 2400, 1600
+H = 1600  # (the width is set by the house plan below)
 ROOM_H = 460
 WALL = 16
 DOOR = 120
-ROOM_NAMES = ["The Library", "Fireside Den", "Greenhouse", "Jazz Lounge", "Game Room", "Tea Room",
-              "Map Room", "Record Shop", "Observatory", "Workshop", "Studio", "Wine Cellar"]
+# Rooms you'd find at a good house party. Names are only used inside (for music and lighting);
+# they aren't shown on screen.
+ROOM_NAMES = ["The Library", "Fireside Den", "Jazz Lounge", "Game Room", "Tea Room",
+              "Record Shop", "Studio", "Wine Cellar"]
 FLOORS = ["#e6efe8", "#f3e7d9", "#ebe5f1", "#e3edf0", "#f5edd6", "#f0e1dc", "#e9ecdf"]
 WOODS = ["#b98b5e", "#a0764f", "#c49a6c", "#8c6845"]
 FABRICS = ["#369693", "#de846a", "#a27c9b", "#415a5f", "#f1b57a", "#8eb39b"]
@@ -164,15 +166,11 @@ ROOM_VIBE = {
     "Studio": {"dark": 0.45, "tint": "warm"},
     "Game Room": {"dark": 0.4, "tint": "cool", "neon": ["#00e5ff", "#b46cff"], "signs": ["GAME ON", "ARCADE"]},
     "Record Shop": {"dark": 0.35, "tint": "cool", "neon": ["#ff4fa3", "#ffb347"], "signs": ["VINYL", "LIVE"]},
-    "Observatory": {"dark": 0.6, "tint": "cool"},
     "The Library": {"dark": 0.3, "tint": "warm"},
     "Tea Room": {"dark": 0.15, "tint": "warm"},
-    "Map Room": {"dark": 0.25, "tint": "warm"},
-    "Workshop": {"dark": 0.2, "tint": "warm"},
-    "Greenhouse": {"dark": 0.0, "tint": "warm"},
 }
-# Every space has these rooms (plus the Game Room and Pool Hall); the last room is a random one.
-FEATURED = ["Jazz Lounge", "Fireside Den", "Greenhouse"]
+# Every space has these rooms (plus the Game Room and Pool Hall); the last two are random.
+FEATURED = ["Jazz Lounge", "Fireside Den"]
 
 
 def on_far_wall(room, row):
@@ -182,13 +180,16 @@ def on_far_wall(room, row):
 
 def place_fireplace(rnd, inner, keep, room, row):
     w, h = 130, 36
-    for _ in range(200):
+    door_cx = keep[0][0] + keep[0][2] / 2  # keep[0] is the path in from the door
+    for t in range(200):
         x = rnd.uniform(inner[0] + 40, inner[0] + inner[2] - w - 40)
         y = on_far_wall(room, row) if row == 0 else on_far_wall(room, row) - h
         if any(overlaps((x, y, w, h), k) for k in keep):
             continue
+        if t < 150 and abs(x + w / 2 - door_cx) < 250:  # leave room for a sofa facing the fire
+            continue
         # keep the hearth clear so you can stand by the fire
-        keep.append((x - 30, y + h, w + 60, 110) if row == 0 else (x - 30, y - 110, w + 60, 110))
+        keep.append((x - 30, y + h, w + 60, 70) if row == 0 else (x - 30, y - 70, w + 60, 70))
         return {"kind": "fireplace", "shape": "rect", "x": x, "y": y, "w": w, "h": h, "facing": "down" if row == 0 else "up",
                 "solid": True}
     return None
@@ -215,108 +216,380 @@ def neon_signs(rnd, room, row, vibe):
              "color": vibe["neon"][i % len(vibe["neon"])], "solid": False} for i, (sx, t) in enumerate(zip(slots, texts))]
 
 
-def make_bigplant(rnd, a):
-    x, y = rand_pt(rnd, a)
-    return {"kind": "plant", "shape": "circle", "x": x, "y": y, "r": rnd.randint(24, 34), "reach": 6, "solid": True}
+# ---------------------------------------------------------------- the house
+# The space is laid out like a house at a party. Party rooms line the top and bottom; between them
+# runs the shared part of the house: an entry hall (where you arrive, no music), the kitchen (the
+# island has the drinks) and a dining room, joined by wide archways. The dining room opens onto a
+# patio outside with a fire pit and string lights. Furniture goes in groups that make sense: a sofa
+# facing a coffee table with armchairs and a lamp, a reading chair by a bookshelf, and so on.
+
+def orient(items, facing, gw, gh):
+    """Items are laid out for seats facing 'down' in a gw x gh box. Turn them to face another way."""
+    flip_y = {"top": "bottom", "bottom": "top"}
+    swap = {"top": "left", "left": "top", "bottom": "right", "right": "bottom"}
+    flip_x = {"left": "right", "right": "left"}
+    out = []
+    for f in items:
+        f = dict(f)
+        circ = f["shape"] == "circle"
+        if facing == "up":
+            f["y"] = gh - f["y"] if circ else gh - f["y"] - f["h"]
+            if "back" in f: f["back"] = flip_y.get(f["back"], f["back"])
+        elif facing in ("right", "left"):
+            f["x"], f["y"] = f["y"], f["x"]
+            if not circ: f["w"], f["h"] = f["h"], f["w"]
+            if "back" in f: f["back"] = swap[f["back"]]
+            if facing == "left":
+                f["x"] = gh - f["x"] if circ else gh - f["x"] - f["w"]
+                if "back" in f: f["back"] = flip_x.get(f["back"], f["back"])
+        out.append(f)
+    return out
+
+
+def lounge(rnd, facing="down"):
+    """Sofa facing a coffee table, an armchair or two at the sides, a lamp, all on a rug."""
+    gw, gh = 270, 240
+    items = [
+        {"kind": "rug", "shape": "rect", "x": 0, "y": 34, "w": gw, "h": 196, "color": rnd.choice(FABRICS), "solid": False},
+        {"kind": "sofa", "shape": "rect", "x": 60, "y": 0, "w": 150, "h": 52, "back": "top", "color": rnd.choice(FABRICS), "solid": True},
+        {"kind": "coffeetable", "shape": "rect", "x": 85, "y": 100, "w": 100, "h": 50, "color": rnd.choice(WOODS), "solid": True},
+        {"kind": "armchair", "shape": "rect", "x": 0, "y": 96, "w": 58, "h": 58, "back": "left", "color": rnd.choice(FABRICS), "solid": True},
+        {"kind": "lamp", "shape": "circle", "x": 240, "y": 20, "r": 14, "reach": 8, "solid": True},
+    ]
+    if rnd.random() < 0.6:
+        items.append({"kind": "armchair", "shape": "rect", "x": 212, "y": 96, "w": 58, "h": 58, "back": "right",
+                      "color": items[3]["color"], "solid": True})
+    if rnd.random() < 0.5:  # mirror left-right
+        for f in items:
+            f["x"] = gw - f["x"] if f["shape"] == "circle" else gw - f["x"] - f["w"]
+            if f.get("back") in ("left", "right"): f["back"] = "right" if f["back"] == "left" else "left"
+    items = orient(items, facing, gw, gh)
+    return items, (gh, gw) if facing in ("left", "right") else (gw, gh)
+
+
+def nook(rnd, side):
+    """A bookshelf against the wall with a reading chair in front of it and a lamp beside."""
+    gw, gh = 150, 150
+    items = [
+        {"kind": "shelf", "shape": "rect", "x": 0, "y": 0, "w": 150, "h": 26, "color": "#7a5a3d", "solid": True},
+        {"kind": "armchair", "shape": "rect", "x": 30, "y": 78, "w": 58, "h": 58, "back": "top", "color": rnd.choice(FABRICS), "solid": True},
+        {"kind": "lamp", "shape": "circle", "x": 122, "y": 104, "r": 14, "reach": 8, "solid": True},
+    ]
+    facing = {"top": "down", "bottom": "up", "left": "right", "right": "left"}[side]
+    return orient(items, facing, gw, gh), (gh, gw) if side in ("left", "right") else (gw, gh)
+
+
+def shift(items, x, y):
+    return [{**f, "x": f["x"] + x, "y": f["y"] + y} for f in items]
+
+
+def fits(items, area, placed, keep, pad=40):
+    for f in items:
+        b = bbox(f)
+        if not inside(b, area):
+            return False
+        if f["solid"] and any(overlaps(b, k) for k in keep):
+            return False
+        rug = f["kind"] == "rug"
+        if any(overlaps(b, bbox(o), pad) for o in placed if (o["kind"] == "rug") == rug and (o["solid"] or rug)):
+            return False
+    return True
+
+
+def place_group(rnd, area, placed, keep, items, size, at=None, tries=150, pad=40):
+    gw, gh = size
+    for _ in range(tries):
+        if at:
+            x, y = at(rnd, gw, gh)
+        else:
+            x = rnd.uniform(area[0], area[0] + area[2] - gw)
+            y = rnd.uniform(area[1], area[1] + area[3] - gh)
+        moved = shift(items, x, y)
+        if fits(moved, area, placed, keep, pad):
+            placed += moved
+            return moved
+    return None
+
+
+def place_lounge(rnd, area, placed, keep, facing=None, at=None):
+    items, size = lounge(rnd, facing or rnd.choice(["down", "up", "left", "right"]))
+    return place_group(rnd, area, placed, keep, items, size, at)
+
+
+def place_nook(rnd, area, placed, keep):
+    for _ in range(4):
+        side = rnd.choice(["top", "bottom", "left", "right"])
+        items, (gw, gh) = nook(rnd, side)
+
+        def at(rnd, gw, gh, side=side):
+            if side == "top": return rnd.uniform(area[0], area[0] + area[2] - gw), area[1]
+            if side == "bottom": return rnd.uniform(area[0], area[0] + area[2] - gw), area[1] + area[3] - gh
+            if side == "left": return area[0], rnd.uniform(area[1], area[1] + area[3] - gh)
+            return area[0] + area[2] - gw, rnd.uniform(area[1], area[1] + area[3] - gh)
+        if place_group(rnd, area, placed, keep, items, (gw, gh), at, tries=60):
+            return True
+    return False
+
+
+def against_wall(rnd, area, placed, keep, kind, length, depth, sides=("top", "bottom", "left", "right"), extra=None, pad=30):
+    """One piece (counter, sideboard, bench...) pushed up against a wall."""
+    for _ in range(150):
+        side = rnd.choice(sides)
+        L = rnd.randint(*length) if isinstance(length, tuple) else length
+        if side in ("top", "bottom"):
+            w, h = L, depth
+            x = rnd.uniform(area[0], area[0] + area[2] - w)
+            y = area[1] if side == "top" else area[1] + area[3] - h
+        else:
+            w, h = depth, L
+            y = rnd.uniform(area[1], area[1] + area[3] - h)
+            x = area[0] if side == "left" else area[0] + area[2] - w
+        f = {"kind": kind, "shape": "rect", "x": x, "y": y, "w": w, "h": h, "side": side, "solid": True, **(extra or {})}
+        if fits([f], area, placed, keep, pad):
+            placed.append(f)
+            return f
+    return None
+
+
+def corner_plants(rnd, area, placed, keep, n, big=False):
+    corners = [(0, 0), (1, 0), (0, 1), (1, 1)]
+    rnd.shuffle(corners)
+    for cx, cy in corners[:n]:
+        r = rnd.randint(22, 28) if big else rnd.randint(15, 20)
+        m = r + 10
+        x = area[0] + m if cx == 0 else area[0] + area[2] - m
+        y = area[1] + m if cy == 0 else area[1] + area[3] - m
+        f = {"kind": "plant", "shape": "circle", "x": x, "y": y, "r": r, "reach": 4, "solid": True}
+        if fits([f], area, placed, keep, 20):
+            placed.append(f)
+
+
+def free_lamps(rnd, area, placed, keep, n):
+    for _ in range(n):
+        place(rnd, area, placed, make_lamp, keep, pad=40)
+
+
+def furnish_room(rnd, name, inner, keep, room_box, row, vibe):
+    furniture = []
+    special = None
+    if name == "Game Room":
+        special = place_shuffleboard(rnd, inner, keep)
+    elif name == "Pool Hall":
+        special = place_pooltable(rnd, inner, keep)
+    elif name == "Fireside Den":
+        special = place_fireplace(rnd, inner, keep, room_box, row)
+    elif name == "Jazz Lounge":
+        special = place_piano(rnd, inner, keep)
+    if special:
+        furniture.append(special)
+    if vibe.get("signs"):
+        furniture += neon_signs(rnd, room_box, row, vibe)
+
+    if name == "Fireside Den" and special:
+        # the sofa faces the fire, with the coffee table between
+        fc = special["x"] + special["w"] / 2
+        facing = "up" if row == 0 else "down"
+
+        def at(rnd, gw, gh):
+            x = fc - gw / 2 + rnd.uniform(-60, 60)
+            gap = rnd.uniform(70, 130)
+            y = special["y"] + special["h"] + gap if row == 0 else special["y"] - gap - gh
+            return x, y
+        if not place_lounge(rnd, inner, furniture, keep, facing, at):
+            place_lounge(rnd, inner, furniture, keep)
+        place_nook(rnd, inner, furniture, keep)
+    elif name == "Jazz Lounge":
+        place_lounge(rnd, inner, furniture, keep)
+        for _ in range(2):
+            place(rnd, inner, furniture, make_table, keep, pad=50)
+    elif name == "Game Room":
+        place_lounge(rnd, inner, furniture, keep)
+        for _ in range(2):
+            place(rnd, inner, furniture, make_hightable, keep, pad=60)
+    elif name == "Pool Hall":
+        for _ in range(rnd.randint(2, 3)):
+            place(rnd, inner, furniture, make_hightable, keep, pad=60)
+        against_wall(rnd, inner, furniture, keep, "bench", (120, 160), 36)
+    elif name == "The Library":
+        for _ in range(rnd.randint(2, 3)):
+            place_nook(rnd, inner, furniture, keep)
+        place_lounge(rnd, inner, furniture, keep)
+        place(rnd, inner, furniture, make_table, keep, pad=50)
+    elif name == "Tea Room":
+        for _ in range(rnd.randint(2, 3)):
+            place(rnd, inner, furniture, make_table, keep, pad=60)
+        place_nook(rnd, inner, furniture, keep)
+    elif name == "Wine Cellar":
+        for _ in range(2):
+            against_wall(rnd, inner, furniture, keep, "winerack", (120, 170), 30)
+        for _ in range(2):
+            place(rnd, inner, furniture, make_hightable, keep, pad=60)
+        place_lounge(rnd, inner, furniture, keep)
+    elif name == "Record Shop":
+        for _ in range(2):
+            against_wall(rnd, inner, furniture, keep, "shelf", (120, 170), 26, extra={"color": "#7a5a3d"})
+        place_lounge(rnd, inner, furniture, keep)
+        place(rnd, inner, furniture, make_hightable, keep, pad=60)
+    else:  # Studio and anything else
+        place_lounge(rnd, inner, furniture, keep)
+        place_nook(rnd, inner, furniture, keep)
+        place(rnd, inner, furniture, make_table, keep, pad=50)
+    corner_plants(rnd, inner, furniture, keep, rnd.randint(1, 3))
+    # dim rooms get more lamps, so they're cosy rather than just dark
+    want = rnd.randint(2, 3) if vibe["dark"] >= 0.4 else rnd.randint(1, 2)
+    free_lamps(rnd, inner, furniture, keep, max(0, want - sum(f["kind"] == "lamp" for f in furniture)))
+    return furniture
+
+
+HOUSE_W, PATIO_W = 2400, 520
+W = HOUSE_W + PATIO_W
+AREA_VIBE = {
+    "Entry Hall": {"dark": 0.25, "tint": "warm"},
+    "Kitchen": {"dark": 0.12, "tint": "warm"},
+    "Dining Room": {"dark": 0.32, "tint": "warm"},
+    "Patio": {"dark": 0.5, "tint": "cool", "outdoor": True},
+}
 
 
 def gen_world(seed=None):
     rnd = random.Random(seed)
-    rooms, lobby_keepout = [], []
-    cuts_by_row = []
-    for row in (0, 1):
-        n = 3
-        cuts_by_row.append([0] + [round(i * W / n + rnd.randint(-120, 120)) for i in range(1, n)] + [W])
-    # the widest room becomes the Game Room (shuffleboard), the next widest the Pool Hall; the rest
-    # are the featured rooms plus one random one
-    by_width = sorted(((row, i) for row in (0, 1) for i in range(len(cuts_by_row[row]) - 1)),
+    Y0, Y1 = ROOM_H, H - ROOM_H          # the shared middle of the house
+    c1 = rnd.randint(560, 660)            # hall | kitchen
+    c2 = c1 + rnd.randint(860, 960)       # kitchen | dining room
+    cuts_by_row = [[0] + [round(i * HOUSE_W / 3 + rnd.randint(-120, 120)) for i in (1, 2)] + [HOUSE_W] for _ in (0, 1)]
+    by_width = sorted(((row, i) for row in (0, 1) for i in range(3)),
                       key=lambda ri: cuts_by_row[ri[0]][ri[1] + 1] - cuts_by_row[ri[0]][ri[1]], reverse=True)
-    extra = rnd.choice([n for n in ROOM_NAMES if n not in FEATURED + ["Game Room", "Pool Hall"]])
-    rest = FEATURED + [extra]
+    extra = rnd.sample([n for n in ROOM_NAMES if n not in FEATURED + ["Game Room", "Pool Hall"]], 2)
+    rest = FEATURED + extra
     rnd.shuffle(rest)
     name_at = {by_width[0]: "Game Room", by_width[1]: "Pool Hall"}
     for slot, name in zip(by_width[2:], rest):
         name_at[slot] = name
+
+    rooms, common_keep = [], []
     for row in (0, 1):
         cuts = cuts_by_row[row]
-        n = len(cuts) - 1
         y = 0 if row == 0 else H - ROOM_H
-        for i in range(n):
+        for i in range(3):
             x, w = cuts[i], cuts[i + 1] - cuts[i]
             name = name_at[(row, i)]
             vibe = ROOM_VIBE.get(name, {"dark": 0.15, "tint": "warm"})
-            dx = rnd.randint(x + 90, x + w - 90 - DOOR)
+            # the door opens onto the middle of the house, away from where its rooms meet
+            for _ in range(200):
+                dx = rnd.randint(x + 90, x + w - 90 - DOOR)
+                if all(abs(dx + DOOR / 2 - c) > DOOR / 2 + 70 for c in (c1, c2)):
+                    break
             dy = y + ROOM_H - WALL if row == 0 else y
-            if row == 0:  # door on the bottom wall, facing the lobby
+            if row == 0:
                 keep = [(dx - 40, dy - 150, DOOR + 80, 150 + WALL)]
-                lobby_keepout.append((dx - 40, dy + WALL, DOOR + 80, 160))
-            else:         # door on the top wall
-                keep = [(dx - 40, dy, DOOR + 80, 150 + WALL)]
-                lobby_keepout.append((dx - 40, dy - 160, DOOR + 80, 160))
-            inner = (x + WALL + 6, y + WALL + 6, w - 2 * WALL - 12, ROOM_H - 2 * WALL - 12)
-            room_box = (x, y, w, ROOM_H)
-            furniture = []
-            special = None
-            if name == "Game Room":
-                special = place_shuffleboard(rnd, inner, keep)
-            elif name == "Pool Hall":  # the pool table needs more of the room, so leave a narrower path from the door
-                keep[0] = (dx - 40, dy - 110, DOOR + 80, 110 + WALL) if row == 0 else (dx - 40, dy, DOOR + 80, 110 + WALL)
-                special = place_pooltable(rnd, inner, keep)
-            elif name == "Fireside Den":
-                special = place_fireplace(rnd, inner, keep, room_box, row)
-            elif name == "Jazz Lounge":
-                special = place_piano(rnd, inner, keep)
-            if special:
-                furniture.append(special)
-            if vibe.get("signs"):
-                furniture += neon_signs(rnd, room_box, row, vibe)
-
-            if name == "Greenhouse":  # a jungle: big leafy plants everywhere, a couple of places to sit
-                for _ in range(rnd.randint(5, 7)):
-                    place(rnd, inner, furniture, make_bigplant, keep, pad=24)
-                for _ in range(rnd.randint(12, 16)):
-                    place(rnd, inner, furniture, make_plant, keep, pad=16)
-                for _ in range(rnd.randint(1, 2)):
-                    place(rnd, inner, furniture, rnd.choice([make_table, make_armchair]), keep)
+                common_keep.append((dx - 40, dy + WALL, DOOR + 80, 150))
             else:
-                if rnd.random() < 0.8 or name == "Fireside Den":
-                    place(rnd, inner, furniture, make_rug, keep)
-                if name != "Fireside Den":
-                    for _ in range(rnd.randint(1, 2)):
-                        place(rnd, inner, furniture, make_shelf, keep, pad=20)
-                seats = [make_sofa, make_armchair, make_armchair] if name == "Fireside Den" else \
-                        [make_table, make_table, make_sofa, make_sofa, make_armchair]
-                for _ in range(rnd.randint(3, 5)):
-                    place(rnd, inner, furniture, rnd.choice(seats), keep)
-                for _ in range(rnd.randint(1, 3)):
-                    place(rnd, inner, furniture, make_plant, keep, pad=30)
-            # dim rooms get more lamps, so they're cosy rather than just dark
-            lamps = rnd.randint(2, 3) if vibe["dark"] >= 0.4 else rnd.randint(0 if name == "Greenhouse" else 1, 2)
-            for _ in range(lamps):
-                place(rnd, inner, furniture, make_lamp, keep, pad=40)
+                keep = [(dx - 40, dy, DOOR + 80, 150 + WALL)]
+                common_keep.append((dx - 40, dy - 150, DOOR + 80, 150))
+            if name == "Pool Hall":  # the pool table needs more of the room: a narrower path from the door
+                keep[0] = (dx - 40, dy - 110, DOOR + 80, 110 + WALL) if row == 0 else (dx - 40, dy, DOOR + 80, 110 + WALL)
+            inner = (x + WALL + 6, y + WALL + 6, w - 2 * WALL - 12, ROOM_H - 2 * WALL - 12)
             rooms.append({
                 "id": f"r{len(rooms)}", "name": name, "vibe": vibe, "x": x, "y": y, "w": w, "h": ROOM_H,
-                "floor": "#e6efe8" if name == "Greenhouse" else rnd.choice(FLOORS),
-                "door": {"x": dx, "y": dy, "w": DOOR, "h": WALL},
-                "furniture": furniture,
+                "floor": rnd.choice(FLOORS), "door": {"x": dx, "y": dy, "w": DOOR, "h": WALL},
+                "furniture": furnish_room(rnd, name, inner, keep, (x, y, w, ROOM_H), row, vibe),
             })
 
-    # the open lobby in the middle: a bar, a few standing tables, plants
-    lobby_area = (60, ROOM_H + 50, W - 120, H - 2 * ROOM_H - 100)
-    lobby = []
-    bw = rnd.randint(260, 360)
-    bx = rnd.choice([rnd.uniform(120, 600), rnd.uniform(W - 600 - bw, W - 120 - bw)])
-    by = rnd.uniform(ROOM_H + 140, H - ROOM_H - 200)
-    lobby.append({"kind": "bar", "shape": "rect", "x": bx, "y": by, "w": bw, "h": 50, "color": "#6b4f38", "solid": True})
-    for _ in range(rnd.randint(3, 5)):
-        place(rnd, lobby_area, lobby, make_hightable, lobby_keepout, pad=160)
-    for _ in range(rnd.randint(4, 7)):
-        place(rnd, lobby_area, lobby, make_plant, lobby_keepout, pad=120)
-    for _ in range(rnd.randint(2, 4)):
-        place(rnd, lobby_area, lobby, make_lamp, lobby_keepout, pad=140)
+    # walls of the shared middle, with wide archways between its parts and a door out to the patio
+    walls, ARCH = [], 210
+    walls.append({"x": 0, "y": Y0, "w": WALL, "h": Y1 - Y0})
 
-    return {"w": W, "h": H, "wall": WALL, "rooms": rooms,
-            "lobby": {"x": 0, "y": ROOM_H, "w": W, "h": H - 2 * ROOM_H, "furniture": lobby}}
+    def wall_with_gap(x, gap_y, gap_h):
+        walls.append({"x": x, "y": Y0, "w": WALL, "h": gap_y - Y0})
+        walls.append({"x": x, "y": gap_y + gap_h, "w": WALL, "h": Y1 - gap_y - gap_h})
+        common_keep.append((x - 110, gap_y - 10, WALL + 220, gap_h + 20))
+    for c in (c1, c2):
+        wall_with_gap(c - WALL / 2, rnd.randint(Y0 + 70, Y1 - 70 - ARCH), ARCH)
+    patio_gap = rnd.randint(Y0 + 80, Y1 - 80 - 180)
+    wall_with_gap(HOUSE_W - WALL, patio_gap, 180)
+
+    areas = []
+
+    def area(name, x, y, w, h, floor):
+        a = {"id": f"a{len(areas)}", "name": name, "x": x, "y": y, "w": w, "h": h, "floor": floor, "vibe": AREA_VIBE[name]}
+        areas.append(a)
+        return a
+    hall = area("Entry Hall", 0, Y0, c1 - WALL / 2, Y1 - Y0, "#f3e7d9")
+    kitchen = area("Kitchen", c1 + WALL / 2, Y0, c2 - c1 - WALL, Y1 - Y0, "#e3edf0")
+    dining = area("Dining Room", c2 + WALL / 2, Y0, HOUSE_W - WALL - c2 - WALL / 2, Y1 - Y0, "#f5edd6")
+    patio = area("Patio", HOUSE_W, 0, PATIO_W, H, "deck")
+    inner_of = lambda a, m=10: (a["x"] + m + (WALL if a is hall else 0), a["y"] + m, a["w"] - 2 * m - (WALL if a is hall else 0), a["h"] - 2 * m)
+    common = []
+
+    # entry hall: a runner rug, console table, coat rack, a bench, plants
+    hi = inner_of(hall)
+    common.append({"kind": "rug", "shape": "rect", "x": hi[0] + 30, "y": hall["y"] + hall["h"] / 2 - 50, "w": hi[2] - 60, "h": 100,
+                   "color": rnd.choice(FABRICS), "solid": False})
+    against_wall(rnd, hi, common, common_keep, "console", (110, 140), 30, sides=("left",))
+    against_wall(rnd, hi, common, common_keep, "bench", (110, 140), 36, sides=("top", "bottom"))
+    for _ in range(80):
+        cx, cy = rnd.choice([hi[0] + 30, hi[0] + hi[2] - 30]), rnd.choice([hi[1] + 30, hi[1] + hi[3] - 30])
+        rack = {"kind": "coatrack", "shape": "circle", "x": cx, "y": cy, "r": 14, "reach": 6, "solid": True}
+        if fits([rack], hi, common, common_keep, 30):
+            common.append(rack)
+            break
+    corner_plants(rnd, hi, common, common_keep, 2, big=True)
+    free_lamps(rnd, hi, common, common_keep, 1)
+
+    # kitchen: the island (drinks on it, stools both sides), counters and a fridge along the walls
+    ki = inner_of(kitchen)
+    iw, ih = rnd.randint(300, 360), 70
+    island = {"kind": "island", "shape": "rect", "x": kitchen["x"] + kitchen["w"] / 2 - iw / 2 + rnd.uniform(-60, 60),
+              "y": kitchen["y"] + kitchen["h"] / 2 - ih / 2 + rnd.uniform(-40, 40), "w": iw, "h": ih, "solid": True}
+    common.append(island)
+    common_keep.append((island["x"] - 20, island["y"] - 60, iw + 40, ih + 120))  # room for the stools
+    for _ in range(rnd.randint(2, 3)):
+        against_wall(rnd, ki, common, common_keep, "counter", (160, 260), 42, sides=("top", "bottom"))
+    against_wall(rnd, ki, common, common_keep, "fridge", 62, 52, sides=("top", "bottom"))
+    corner_plants(rnd, ki, common, common_keep, 1)
+
+    # dining room: a long table in the middle, a sideboard, plants in the corners
+    di = inner_of(dining)
+    tw, th = rnd.randint(260, 320), 90
+    table = {"kind": "diningtable", "shape": "rect", "x": dining["x"] + dining["w"] / 2 - tw / 2 + rnd.uniform(-40, 40),
+             "y": dining["y"] + dining["h"] / 2 - th / 2 + rnd.uniform(-60, 60), "w": tw, "h": th,
+             "seats": rnd.choice([3, 4]), "color": rnd.choice(WOODS), "solid": True}
+    if fits([table], di, common, common_keep, 0):
+        common.append(table)
+        common_keep.append((table["x"] - 30, table["y"] - 50, tw + 60, th + 100))  # the chairs
+    against_wall(rnd, di, common, common_keep, "sideboard", (140, 190), 36, sides=("top", "bottom"))
+    corner_plants(rnd, di, common, common_keep, rnd.randint(2, 3), big=True)
+    free_lamps(rnd, di, common, common_keep, 1)
+
+    # patio: a fire pit with chairs round it, string lights overhead, bushes along the fence
+    px, pw = HOUSE_W, PATIO_W
+    fy = rnd.uniform(Y0 + 60, Y1 - 60)
+    pit = {"kind": "firepit", "shape": "circle", "x": px + pw / 2 + rnd.uniform(-30, 30), "y": fy, "r": 38, "reach": 4, "solid": True}
+    common.append(pit)
+    for k in range(rnd.randint(3, 4)):
+        a = k / 4 * math.pi * 2 + rnd.uniform(-0.3, 0.3)
+        cx, cy = pit["x"] + math.cos(a) * 120, pit["y"] + math.sin(a) * 120
+        back = ["right", "bottom", "left", "top"][round(((a % (2 * math.pi)) / (math.pi / 2))) % 4]
+        common.append({"kind": "armchair", "shape": "rect", "x": cx - 29, "y": cy - 29, "w": 58, "h": 58, "back": back,
+                       "color": rnd.choice(FABRICS), "solid": True, "outdoor": True})
+    pi = (px + 20, 20, pw - 40, H - 40)
+    patio_keep = common_keep + [(HOUSE_W - 10, patio_gap - 20, 140, 220), (pit["x"] - 170, pit["y"] - 170, 340, 340)]
+    for _ in range(rnd.randint(7, 10)):
+        place(rnd, pi, common, lambda r, a: {"kind": "bush", "shape": "circle", "x": rnd.choice([a[0] + 26, a[0] + a[2] - 26, r.uniform(a[0] + 30, a[0] + a[2] - 30)]),
+                                             "y": r.uniform(a[1] + 26, a[1] + a[3] - 26), "r": r.randint(22, 32), "reach": 4, "solid": True},
+              patio_keep, pad=30)
+    for _ in range(2):
+        against_wall(rnd, pi, common, patio_keep, "bench", (110, 150), 36, sides=("right",))
+    # string lights zig-zag between posts along both long sides
+    posts = []
+    for k, yy in enumerate(range(60, H - 40, 220)):
+        posts.append([px + (36 if k % 2 == 0 else pw - 36), yy])
+    common.append({"kind": "stringlights", "shape": "rect", "x": px, "y": 0, "w": 0, "h": 0, "points": posts, "solid": False})
+    for x0, y0, w0, h0 in ((px, 0, pw, 8), (px, H - 8, pw, 8), (W - 8, 0, 8, H)):
+        common.append({"kind": "fence", "shape": "rect", "x": x0, "y": y0, "w": w0, "h": h0, "solid": False})
+
+    return {"w": W, "h": H, "wall": WALL, "rooms": rooms, "walls": walls, "areas": areas,
+            "lobby": {"x": hall["x"] + WALL, "y": hall["y"], "w": hall["w"] - WALL, "h": hall["h"], "furniture": common}}
 
 
 # ---------------------------------------------------------------- shuffleboard

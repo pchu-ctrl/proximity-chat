@@ -1,4 +1,4 @@
-// Drinks on the lobby bar. Walk up and click (or tap) a glass: a gulp, and for 30 seconds your view
+// Drinks on the kitchen island. Walk up and click (or tap) a glass: a gulp, and for 30 seconds your view
 // goes wavy and doubled and your walking wanders a bit. Only you see the wobble; everyone near
 // sees a 🍺 pop up over your head. Glasses refill after a little while.
 const Drinks = (() => {
@@ -9,16 +9,16 @@ const Drinks = (() => {
     { name: 'cocktail', body: '#7fd6b5', top: '#c6f5e2', r: 8, h: 14, stem: true, olive: true },
     { name: 'whisky', body: '#b8682a', top: '#e6a560', r: 7, h: 10 },
   ];
-  let glasses = [], drunkAt = -1e9, ac = null;
+  let glasses = [], drunkAt = -1e9, ac = null, bar = null;
   const copy = document.createElement('canvas'), cg = copy.getContext('2d');
 
   function init(audioCtx, world) {
     ac = audioCtx; glasses = [];
-    const bar = world.lobby.furniture.find(f => f.kind === 'bar');
+    bar = world.lobby.furniture.find(f => f.kind === 'island' || f.kind === 'bar');
     if (!bar) return;
     const n = Math.max(3, Math.floor((bar.w - 40) / 46));
     for (let i = 0; i < n; i++) {
-      glasses.push({ x: bar.x + 30 + i * (bar.w - 60) / (n - 1), y: bar.y + 17 + (i % 2 ? -3 : 3),
+      glasses.push({ x: bar.x + 30 + i * (bar.w - 60) / (n - 1), y: bar.y + bar.h / 2 + (i % 2 ? -10 : 10),
         kind: KINDS[i % KINDS.length], goneUntil: 0 });
     }
   }
@@ -62,7 +62,7 @@ const Drinks = (() => {
       if (now < gl.goneUntil) continue;
       const p = P(gl.x, gl.y, 56);
       if (Math.hypot(w.x - p.x, w.y - p.y) > 20) continue;
-      if (!near(gl)) { toast('🍺 Walk up to the bar to grab a drink'); walkTarget = { x: gl.x, y: gl.y + 70, stuck: 0 }; return true; }
+      if (!near(gl)) { toast('🍺 Walk up to the island to grab a drink'); walkTarget = { x: gl.x, y: gl.y + (gl.y > bar.y + bar.h / 2 ? 1 : -1) * 75, stuck: 0 }; return true; }
       drink(gl); return true;
     }
     return false;

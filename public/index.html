@@ -287,6 +287,7 @@ function buildSolids() {
     }
     for (const f of r.furniture) if (f.solid) solids.push(f);
   }
+  for (const wl of world.walls || []) solids.push({ shape: 'rect', ...wl }); // the house's inside walls
   for (const f of world.lobby.furniture) if (f.solid) solids.push(f);
 }
 
@@ -595,7 +596,7 @@ function doorAction(r) {
     lastKnock = now;
     post('/knock', { from: me.id, room: r.id });
     knockSound();
-    toast(`You knocked on ${r.name}`);
+    toast('🚪 You knocked');
   }
 }
 function doorLabel(r) {

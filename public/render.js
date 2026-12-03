@@ -74,6 +74,11 @@ function lightsIn(furn, light, now) {
     else if (f.kind === 'shuffleboard') for (const fx of [0.1, 0.5, 0.9]) light(f.x + f.w * fx, f.y + f.h / 2, 150, 0.8);
     else if (f.kind === 'bar') light(f.x + f.w / 2, f.y + f.h / 2, f.w * 0.7, 0.8);
     else if (f.kind === 'piano') light(f.x + f.w / 2, f.y + f.h * 0.7, 170, 0.75);
+    else if (f.kind === 'island') for (const fx of [0.25, 0.75]) light(f.x + f.w * fx, f.y + f.h / 2, 190, 0.9);
+    else if (f.kind === 'diningtable') light(f.x + f.w / 2, f.y + f.h / 2, Math.max(220, f.w * 0.8), 0.95);
+    else if (f.kind === 'counter') light(f.x + f.w / 2, f.y + f.h / 2, 110, 0.5);
+    else if (f.kind === 'firepit') light(f.x, f.y, 260 * (0.94 + 0.06 * flicker(now, 2)), 1);
+    else if (f.kind === 'stringlights') for (const [x, y] of f.points) light(x, y, 140, 0.55);
     else if (f.kind === 'neonsign') light(f.x, f.y, 170, 0.55);
     else if (f.kind === 'fireplace') {
       const fy = f.facing === 'up' ? f.y : f.y + f.h;
@@ -98,15 +103,17 @@ function drawLighting(now) {
     for (const p of peers.values()) if (p.hasPos && inside(p.x, p.y)) light(p.x, p.y, 120, 0.65);
   };
   let any = false;
-  // the lobby only dims if the chosen style is a dark one
-  if (theme.dark) {
+  // the hall, kitchen, dining room and patio: each lit on its own, like the rooms
+  const inA = (a, x, y) => x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h;
+  for (const a of world.areas || []) {
+    const v = a.vibe || {}, dark = Math.max(v.dark || 0, theme.dark || 0);
+    if (!dark || !inView(a.x, a.y, a.x + a.w, a.y + a.h, 0)) continue;
     any = true; dg.save();
-    dg.beginPath(); dg.rect(0, 0, world.w, world.h);
-    for (const r of world.rooms) dg.rect(r.x, r.y, r.w, r.h);
-    dg.clip('evenodd');
-    dg.fillStyle = `rgba(${TINT.warm},${theme.dark})`; dg.fillRect(0, 0, world.w, world.h);
+    dg.beginPath(); dg.rect(a.x, a.y, a.w, a.h); dg.clip();
+    dg.fillStyle = `rgba(${TINT[v.tint] || TINT.warm},${Math.min(0.72, dark * 1.2)})`; dg.fillRect(a.x, a.y, a.w, a.h);
     dg.globalCompositeOperation = 'destination-out';
-    lightsIn(world.lobby.furniture, light, now); people((x, y) => !roomAt(x, y));
+    lightsIn(world.lobby.furniture.filter(f => inA(a, f.x, f.y) || f.kind === 'stringlights' && a.vibe.outdoor), light, now);
+    people((x, y) => inA(a, x, y) && !roomAt(x, y));
     dg.restore();
   }
   for (const r of world.rooms) {
@@ -161,7 +168,28 @@ function drawGlows(now) {
     }
     g.restore();
   }
+  for (const a of world.areas || []) {
+    if (!inView(a.x, a.y, a.x + a.w, a.y + a.h, 0)) continue;
+    const v = a.vibe || {};
+    g.save(); g.beginPath(); g.rect(a.x, a.y, a.w, a.h); g.clip();
+    if (v.dark) {
+      g.globalCompositeOperation = 'multiply';
+      g.fillStyle = v.tint === 'cool' ? `rgba(140,165,255,${v.dark * 0.7})` : `rgba(255,170,95,${v.dark * 0.75})`;
+      g.fillRect(a.x, a.y, a.w, a.h);
+      g.globalCompositeOperation = 'lighter';
+    }
+    for (const f of world.lobby.furniture) {
+      if (f.kind === 'firepit') {
+        const k = flicker(now, 2);
+        glow(f.x, f.y, 250 * (0.95 + 0.05 * k), '255,120,40', 0.32 * k);
+        glow(f.x, f.y, 80, '255,200,100', 0.3 * k);
+      } else if (f.kind === 'island') for (const fx of [0.25, 0.75]) glow(f.x + f.w * fx, f.y + f.h / 2, 150, '255,200,120', 0.12);
+      else if (f.kind === 'diningtable') glow(f.x + f.w / 2, f.y + f.h / 2, 200, '255,190,110', 0.14);
+    }
+    g.restore();
+  }
   g.restore();
+  drawStringLights(now);
   // neon signs hang on the far wall and stay bright whatever the lighting
   for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'neonsign') {
     if (!inView(f.x - 120, f.y - 60, f.x + 120, f.y + 60, 0)) continue;
@@ -172,6 +200,29 @@ function drawGlows(now) {
     g.fillStyle = 'rgba(16,14,22,0.92)'; rr(p.x - tw / 2, p.y - th / 2, tw, th, 6 * p.k); g.fill(); // the backboard
     g.globalAlpha = buzz;
     glowText(f.text, p.x, p.y, f.color);
+    g.restore();
+  }
+}
+// bulbs strung between the patio posts, sagging a little between each pair
+function drawStringLights(now) {
+  for (const f of world.lobby.furniture) if (f.kind === 'stringlights') {
+    const pts = f.points.map(([x, y]) => P(x, y, 104));
+    g.save(); g.strokeStyle = 'rgba(40,36,30,0.7)'; g.lineWidth = 1.2;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1], mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + 14 * a.k;
+      g.beginPath(); g.moveTo(a.x, a.y); g.quadraticCurveTo(mx, my, b.x, b.y); g.stroke();
+      for (let t = 0.1; t < 1; t += 0.16) {
+        const x = (1 - t) * (1 - t) * a.x + 2 * (1 - t) * t * mx + t * t * b.x;
+        const y = (1 - t) * (1 - t) * a.y + 2 * (1 - t) * t * my + t * t * b.y;
+        const tw = 0.75 + 0.25 * Math.sin(now / 600 + i * 3 + t * 20);
+        g.globalCompositeOperation = 'lighter';
+        const gr = g.createRadialGradient(x, y, 0, x, y, 26 * a.k);
+        gr.addColorStop(0, `rgba(255,200,120,${0.45 * tw})`); gr.addColorStop(1, 'rgba(255,200,120,0)');
+        g.fillStyle = gr; disc(x, y, 26 * a.k); g.fill();
+        g.globalCompositeOperation = 'source-over';
+        g.fillStyle = `rgba(255,236,190,${0.8 + 0.2 * tw})`; disc(x, y, 3.2 * a.k); g.fill();
+      }
+    }
     g.restore();
   }
 }
@@ -276,7 +327,7 @@ function drawItem(f) {
       break;
     }
     case 'sofa': {
-      const c = fab(f.color), horiz = f.w > f.h, backFirst = Math.round(f.x + f.y) % 2 === 0, t = 16;
+      const c = fab(f.color), horiz = f.w > f.h, backFirst = f.back ? (f.back === 'top' || f.back === 'left') : Math.round(f.x + f.y) % 2 === 0, t = 16;
       box(f.x, f.y, f.w, f.h, 0, 20, c, null, 10);
       // seat cushions, then the backrest (drawn after so it can lean over them)
       const seat = horiz ? { x: f.x + 6, y: backFirst ? f.y + t : f.y + 6, w: f.w - 12, h: f.h - t - 6 }
@@ -295,9 +346,13 @@ function drawItem(f) {
     case 'armchair': {
       const c = fab(f.color);
       box(f.x, f.y, f.w, f.h, 0, 18, c, null, 12);
-      const p = P(f.x + 9, f.y + 16, 18);
-      g.fillStyle = lighten(c, 0.16); rr(p.x, p.y, (f.w - 18) * p.k, (f.h - 22) * p.k, 7 * p.k); g.fill();
-      box(f.x, f.y, f.w, 14, 18, 36, c, null, 7);
+      const b = f.back || 'top', cu = { top: [9, 16, 18, 22], bottom: [9, 6, 18, 22], left: [16, 9, 22, 18], right: [6, 9, 22, 18] }[b];
+      const p = P(f.x + cu[0], f.y + cu[1], 18);
+      g.fillStyle = lighten(c, 0.16); rr(p.x, p.y, (f.w - cu[2]) * p.k, (f.h - cu[3]) * p.k, 7 * p.k); g.fill();
+      if (b === 'top') box(f.x, f.y, f.w, 14, 18, 36, c, null, 7);
+      else if (b === 'bottom') box(f.x, f.y + f.h - 14, f.w, 14, 18, 36, c, null, 7);
+      else if (b === 'left') box(f.x, f.y, 14, f.h, 18, 36, c, null, 7);
+      else box(f.x + f.w - 14, f.y, 14, f.h, 18, 36, c, null, 7);
       break;
     }
     case 'shelf': {
@@ -334,6 +389,132 @@ function drawItem(f) {
       break;
     }
     case 'fireplace': drawFireplace(f); break;
+    case 'coffeetable': {
+      const p = box(f.x, f.y, f.w, f.h, 0, 18, wood(f.color), null, 4);
+      g.fillStyle = '#e9e2d0'; rr(p.x + 12 * p.k, p.y + 10 * p.k, 30 * p.k, 22 * p.k, 2 * p.k); g.fill(); // a book
+      g.fillStyle = '#f4f1ea'; disc(p.x + (f.w - 22) * p.k, p.y + (f.h / 2) * p.k, 6 * p.k); g.fill(); // a mug
+      g.fillStyle = '#6b4a33'; disc(p.x + (f.w - 22) * p.k, p.y + (f.h / 2) * p.k, 4 * p.k); g.fill();
+      break;
+    }
+    case 'island': {
+      for (let x = f.x + 34; x < f.x + f.w - 20; x += 58) for (const sy of [f.y - 26, f.y + f.h + 26]) cyl(x, sy, 11, 0, 28, T.chair);
+      const p = box(f.x, f.y, f.w, f.h, 0, 44, '#f1eee8', '#9a8a74', 6);
+      g.fillStyle = 'rgba(160,150,140,0.18)'; rr(p.x + 10 * p.k, p.y + 8 * p.k, (f.w - 20) * p.k, 4 * p.k, 2 * p.k); g.fill();
+      Drinks.draw(f);
+      break;
+    }
+    case 'counter': {
+      const p = box(f.x, f.y, f.w, f.h, 0, 42, '#ece8e1', '#a3927c', 3);
+      const horiz = f.w > f.h, cx = p.x + f.w / 2 * p.k, cy = p.y + f.h / 2 * p.k;
+      if (Math.round(f.x) % 2) { // a sink
+        g.fillStyle = '#c9ced1'; rr(cx - 22 * p.k, cy - 13 * p.k, 44 * p.k, 26 * p.k, 5 * p.k); g.fill();
+        g.fillStyle = '#9aa2a6'; disc(cx, cy, 3 * p.k); g.fill();
+      } else { // a hob
+        g.fillStyle = '#2d2d31'; rr(cx - 30 * p.k, cy - 16 * p.k, 60 * p.k, 32 * p.k, 4 * p.k); g.fill();
+        g.strokeStyle = '#55555c'; g.lineWidth = 2 * p.k;
+        for (const [dx, dy] of [[-14, -7], [14, -7], [-14, 7], [14, 7]]) { disc(cx + dx * p.k, cy + dy * p.k, 5 * p.k); g.stroke(); }
+      }
+      if (!horiz) break;
+      g.fillStyle = 'rgba(0,0,0,0.12)';
+      for (let x = 50; x < f.w - 20; x += 70) if (Math.abs(x - f.w / 2) > 40) g.fillRect(p.x + x * p.k, p.y + 6 * p.k, 18 * p.k, 8 * p.k);
+      break;
+    }
+    case 'fridge': {
+      const p = box(f.x, f.y, f.w, f.h, 0, 86, '#e8edf0', '#b3bcc2', 6);
+      g.fillStyle = '#9aa4aa'; rr(p.x + 8 * p.k, p.y + (f.h / 2 - 2) * p.k, (f.w - 16) * p.k, 4 * p.k, 2 * p.k); g.fill();
+      break;
+    }
+    case 'diningtable': {
+      const w = wood(f.color), n = f.seats;
+      for (let i = 0; i < n; i++) {
+        const cx = f.x + (i + 0.5) * f.w / n;
+        box(cx - 13, f.y - 36, 26, 26, 0, 18, T.chair, null, 4); box(cx - 13, f.y - 40, 26, 7, 18, 40, T.chair, null, 3);
+        box(cx - 13, f.y + f.h + 10, 26, 26, 0, 18, T.chair, null, 4); box(cx - 13, f.y + f.h + 33, 26, 7, 18, 40, T.chair, null, 3);
+      }
+      for (const [lx, ly] of [[10, 10], [f.w - 10, 10], [10, f.h - 10], [f.w - 10, f.h - 10]]) cyl(f.x + lx, f.y + ly, 5, 0, 30, shade(w, 0.6));
+      const p = box(f.x, f.y, f.w, f.h, 30, 36, w, null, 6);
+      g.fillStyle = 'rgba(255,255,255,0.35)'; rr(p.x + 30 * p.k, p.y + (f.h / 2 - 12) * p.k, (f.w - 60) * p.k, 24 * p.k, 3 * p.k); g.fill(); // runner
+      for (const fx of [0.35, 0.5, 0.65]) { // candles
+        const c = P(f.x + f.w * fx, f.y + f.h / 2, 46);
+        g.fillStyle = '#f7f1e1'; disc(c.x, c.y, 3.5 * c.k); g.fill();
+        g.fillStyle = '#ffcf6b'; g.shadowColor = '#ffb347'; g.shadowBlur = 10; disc(c.x, c.y - 2 * c.k, 2.2 * c.k); g.fill(); g.shadowBlur = 0;
+      }
+      break;
+    }
+    case 'console': case 'sideboard': {
+      const p = box(f.x, f.y, f.w, f.h, 0, f.kind === 'console' ? 34 : 40, wood(f.kind === 'console' ? '#c49a6c' : '#8c6845'), null, 3);
+      const horiz = f.w > f.h, L = horiz ? f.w : f.h;
+      g.fillStyle = '#e7dccb'; disc(p.x + (horiz ? L * 0.3 : f.w / 2) * p.k, p.y + (horiz ? f.h / 2 : L * 0.3) * p.k, 7 * p.k); g.fill(); // a vase
+      g.fillStyle = T.leaf; disc(p.x + (horiz ? L * 0.3 : f.w / 2) * p.k, p.y + (horiz ? f.h / 2 : L * 0.3) * p.k - 4 * p.k, 6 * p.k); g.fill();
+      g.fillStyle = 'rgba(0,0,0,0.15)'; // a tray of something
+      rr(p.x + (horiz ? L * 0.6 : 6) * p.k, p.y + (horiz ? 6 : L * 0.6) * p.k, (horiz ? 34 : f.w - 12) * p.k, (horiz ? f.h - 12 : 34) * p.k, 3 * p.k); g.fill();
+      break;
+    }
+    case 'bench': {
+      const p = box(f.x, f.y, f.w, f.h, 0, 18, wood('#a0764f'), null, 4);
+      g.strokeStyle = 'rgba(0,0,0,0.18)'; g.lineWidth = 1.5;
+      const horiz = f.w > f.h;
+      for (let i = 1; i < 3; i++) {
+        g.beginPath();
+        if (horiz) { g.moveTo(p.x + 4 * p.k, p.y + i * f.h / 3 * p.k); g.lineTo(p.x + (f.w - 4) * p.k, p.y + i * f.h / 3 * p.k); }
+        else { g.moveTo(p.x + i * f.w / 3 * p.k, p.y + 4 * p.k); g.lineTo(p.x + i * f.w / 3 * p.k, p.y + (f.h - 4) * p.k); }
+        g.stroke();
+      }
+      break;
+    }
+    case 'winerack': {
+      const p = box(f.x, f.y, f.w, f.h, 0, 70, '#4a3626', '#2e2118', 2);
+      const horiz = f.w > f.h, L = horiz ? f.w : f.h;
+      for (let i = 10, k = 0; i < L - 6; i += 13, k++) {
+        g.fillStyle = k % 3 === 0 ? '#2f4a2a' : '#5b1726';
+        disc(p.x + (horiz ? i : f.w / 2) * p.k, p.y + (horiz ? f.h / 2 : i) * p.k, 4.5 * p.k); g.fill();
+      }
+      break;
+    }
+    case 'coatrack': {
+      cyl(f.x, f.y, 12, 0, 3, '#5a4030');
+      const a = P(f.x, f.y, 3), b = P(f.x, f.y, 84);
+      g.strokeStyle = '#5a4030'; g.lineWidth = 3 * b.k; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      ['#415a5f', '#de846a', '#a27c9b'].forEach((c, i) => {
+        const ang = i * 2.1 + f.x, q = P(f.x + Math.cos(ang) * 9, f.y + Math.sin(ang) * 9, 70 - i * 4);
+        g.fillStyle = c; g.beginPath(); g.ellipse(q.x, q.y, 9 * q.k, 13 * q.k, ang, 0, Math.PI * 2); g.fill();
+      });
+      g.fillStyle = '#5a4030'; disc(b.x, b.y, 4 * b.k); g.fill();
+      break;
+    }
+    case 'firepit': {
+      const now = performance.now();
+      cyl(f.x, f.y, f.r, 0, 14, '#8d8780', '#6a655f');
+      const p = P(f.x, f.y, 14);
+      g.fillStyle = '#231a16'; disc(p.x, p.y, (f.r - 9) * p.k); g.fill();
+      g.save(); g.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 6; i++) {
+        const a = i / 6 * Math.PI * 2 + now / 900, rr0 = 10 + 5 * Math.sin(now / 130 + i);
+        const hgt = 14 + 9 * Math.abs(Math.sin(now / 170 + i * 1.3)), b = P(f.x + Math.cos(a) * rr0, f.y + Math.sin(a) * rr0, 14 + hgt / 2);
+        const gr = g.createRadialGradient(b.x, b.y, 0, b.x, b.y, hgt * b.k);
+        gr.addColorStop(0, 'rgba(255,220,120,0.9)'); gr.addColorStop(0.5, 'rgba(255,120,40,0.55)'); gr.addColorStop(1, 'rgba(200,40,10,0)');
+        g.fillStyle = gr; disc(b.x, b.y, hgt * b.k); g.fill();
+      }
+      g.restore();
+      break;
+    }
+    case 'bush': {
+      for (let i = 0; i < 7; i++) {
+        const a = i / 7 * Math.PI * 2 + f.x, q = P(f.x + Math.cos(a) * f.r * 0.5, f.y + Math.sin(a) * f.r * 0.5, 14 + (i % 3) * 5);
+        g.fillStyle = i % 2 ? T.leaf : T.leafDark; disc(q.x, q.y, f.r * 0.55 * q.k); g.fill(); finish(T.leaf);
+      }
+      const q = P(f.x, f.y, 30); g.fillStyle = T.leaf; disc(q.x, q.y, f.r * 0.5 * q.k); g.fill(); finish(T.leaf);
+      break;
+    }
+    case 'fence': box(f.x, f.y, f.w, f.h, 0, 30, wood('#a0764f'), null, 1); break;
+    case 'stringlights':
+      for (const [x, y] of f.points) if (inView(x - 10, y - 10, x + 10, y + 10)) { // wooden posts
+        cyl(x, y, 7, 0, 3, '#4a3a2c');
+        const a = P(x, y, 3), b = P(x, y, 104);
+        g.strokeStyle = '#4a3a2c'; g.lineWidth = 4 * b.k; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      }
+      break;
     case 'piano': drawPiano(f); break;
     case 'shuffleboard': Shuffle.draw(f); break;
     case 'pooltable': Pool.draw(f); break;
@@ -413,7 +594,11 @@ function drawPiano(f) {
 
 function itemBounds(f) {
   if (f.shape === 'circle') { const r = f.r + (f.reach || 0); return [f.x - r, f.y - r, f.x + r, f.y + r]; }
-  return f.kind === 'bar' ? [f.x, f.y, f.x + f.w, f.y + f.h + 32] : [f.x, f.y, f.x + f.w, f.y + f.h];
+  if (f.kind === 'bar') return [f.x, f.y, f.x + f.w, f.y + f.h + 32];
+  if (f.kind === 'island') return [f.x, f.y - 38, f.x + f.w, f.y + f.h + 38];
+  if (f.kind === 'diningtable') return [f.x, f.y - 40, f.x + f.w, f.y + f.h + 40];
+  if (f.kind === 'stringlights') { const xs = f.points.map(p => p[0]), ys = f.points.map(p => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; }
+  return [f.x, f.y, f.x + f.w, f.y + f.h];
 }
 
 // ---------- Floor layer (flat things, drawn first) ----------
@@ -425,6 +610,26 @@ function drawFloor(now) {
     g.fillStyle = T.checker;
     for (let x = Math.floor(x0 / 80) * 80; x < x1; x += 80)
       for (let y = Math.floor(y0 / 80) * 80; y < y1; y += 80) if (((x + y) / 80) % 2 === 0) g.fillRect(x, y, 80, 80);
+  }
+  for (const a of world.areas || []) {
+    if (!inView(a.x, a.y, a.x + a.w, a.y + a.h, 0)) continue;
+    if (a.floor === 'deck') { // patio decking
+      const dw = wood('#a0764f');
+      g.fillStyle = dw; g.fillRect(a.x, a.y, a.w, a.h);
+      g.fillStyle = shade(dw, 0.88);
+      for (let y = a.y + (Math.max(0, Math.floor((y0 - a.y) / 26)) * 26); y < Math.min(a.y + a.h, y1); y += 26) g.fillRect(a.x, y, a.w, 2);
+      continue;
+    }
+    const fl = mapColor(a.floor, FLOOR_KEYS, T.floors);
+    g.fillStyle = fl; g.fillRect(a.x, a.y, a.w, a.h);
+    if (a.name === 'Kitchen') { // tiles
+      g.fillStyle = shade(fl, 0.94);
+      for (let x = a.x; x < a.x + a.w; x += 44) for (let y = a.y; y < a.y + a.h; y += 44)
+        if (((x - a.x + y - a.y) / 44) % 2 === 0) g.fillRect(x, y, Math.min(44, a.x + a.w - x), Math.min(44, a.y + a.h - y));
+    } else { // floorboards
+      g.fillStyle = shade(fl, 0.95);
+      for (let y = a.y + 20; y < a.y + a.h; y += 34) g.fillRect(a.x, y, a.w, 1.5);
+    }
   }
   for (const r of world.rooms) {
     if (!inView(r.x, r.y, r.x + r.w, r.y + r.h, 0)) continue;
@@ -469,7 +674,7 @@ function drawFloor(now) {
   if (T.shadow) {
     g.fillStyle = T.shadow;
     for (const f of all) {
-      if (f.kind === 'rug') continue;
+      if (f.kind === 'rug' || f.kind === 'stringlights' || f.kind === 'fence' || f.kind === 'neonsign') continue;
       const [a, b, c, d] = itemBounds(f);
       if (!inView(a, b, c, d)) continue;
       if (f.shape === 'circle') { disc(f.x + 7, f.y + 9, (f.kind === 'table' ? f.r + 18 : f.r) + 2); g.fill(); }
@@ -481,14 +686,14 @@ function drawFloor(now) {
     const d = r.door; g.fillStyle = T.glow ? T.doorTop + '55' : 'rgba(255,255,255,0.7)';
     g.fillRect(d.x, d.y + 4, d.w, d.h - 8);
   }
-  // room names painted on the floor
+  // a lock painted on the floor of closed rooms (rooms have no names on screen)
   for (const r of world.rooms) {
-    if (!inView(r.x, r.y, r.x + r.w, r.y + r.h, 0)) continue;
+    if (doors[r.id] || !inView(r.x, r.y, r.x + r.w, r.y + r.h, 0)) continue;
     const ly = r.y === 0 ? r.y + world.wall + 46 : r.y + r.h - world.wall - 44;
     g.font = `700 15px ${T.font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = T.roomLabel;
     if (T.labelGlow) { g.shadowColor = T.roomLabel; g.shadowBlur = 12; }
-    g.fillText((doors[r.id] ? '' : '🔒 ') + r.name + '  ♪', r.x + r.w / 2, ly);
+    g.fillText('🔒', r.x + r.w / 2, ly);
     g.shadowBlur = 0;
   }
   // hearing range around you
@@ -695,7 +900,13 @@ function drawMinimap(now) {
   g.save();
   g.fillStyle = 'rgba(33,41,44,0.9)'; rr(m.x - 4, m.y - 4, m.w + 8, m.h + 8, 10); g.fill();
   rr(m.x, m.y, m.w, m.h, 6); g.clip();
-  g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(m.x, m.y, m.w, m.h); // lobby floor
+  g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(m.x, m.y, m.w, m.h); // shared floor
+  for (const a of world.areas || []) if (a.vibe && a.vibe.outdoor) { g.fillStyle = 'rgba(160,118,79,0.35)'; g.fillRect(X(a.x), Y(a.y), a.w * s, a.h * s); }
+  g.fillStyle = 'rgba(255,255,255,0.35)';
+  for (const w of world.walls || []) g.fillRect(X(w.x), Y(w.y), Math.max(1, w.w * s), Math.max(1, w.h * s));
+  for (const f of world.lobby.furniture) if (f.kind === 'island' || f.kind === 'diningtable') {
+    g.fillStyle = 'rgba(255,214,150,0.6)'; g.fillRect(X(f.x), Y(f.y), f.w * s, f.h * s);
+  }
 
   // rooms: open ones faint, closed ones darker with a lock, yours highlighted
   for (const r of world.rooms) {

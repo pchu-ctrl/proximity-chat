@@ -26,7 +26,7 @@ const Music = (() => {
   const LABEL = { jazz: 'jazz', lofi: 'lo-fi', ambient: 'ambient', chip: 'chiptune', folk: 'acoustic' };
   const TEMPO = { jazz: 100, lofi: 78, ambient: 62, chip: 118, folk: 88 };
   const LEVEL = { jazz: 0.9, lofi: 0.95, ambient: 1.1, chip: 0.6, folk: 0.95 };
-  const MASTER = 0.55;      // music sits under voices
+  const MASTER = 0.28;      // music sits well under voices (halved after feedback it was too loud)
   const KEYS = [0, -3, 2, -5, 5, -2, 3, -4];
 
   let ac, master, noiseBuf, enabled = true;
