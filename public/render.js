@@ -19,22 +19,75 @@ const dust = [];
 let lastMeX = 0, lastMeY = 0;
 
 // ---------- Styles ----------
-function applyTheme(key) {
+// Each room has its own look (set by the server from the room's name). Step through a door and the
+// whole view cross-fades into it. Your own pick (the 🎨 button) is used in the lobby.
+let myTheme = 'toy', themeKey = null;
+function applyTheme(key) { // switch what's on screen
   if (!THEMES[key]) key = 'toy';
-  theme = THEMES[key];
-  try { localStorage.setItem('pc-theme', key); } catch {}
+  if (key === themeKey) return;
+  themeKey = key; theme = THEMES[key];
   const root = document.documentElement.style;
   for (const [k, v] of Object.entries(theme.ui)) root.setProperty('--' + k, v);
-  document.getElementById('style').textContent = '🎨 ' + theme.title;
   resize();
 }
+function setMyTheme(key) {
+  if (!THEMES[key]) key = 'toy';
+  myTheme = key;
+  try { localStorage.setItem('pc-theme', key); } catch {}
+  document.getElementById('style').textContent = '🎨 ' + THEMES[key].title;
+}
 function cycleTheme() {
-  const i = THEME_ORDER.findIndex(k => THEMES[k] === theme);
+  const i = THEME_ORDER.indexOf(myTheme);
   const next = THEME_ORDER[(i + 1) % THEME_ORDER.length];
-  applyTheme(next);
-  if (me.id) toast(`🎨 Style: ${THEMES[next].title}  (${THEME_ORDER.indexOf(next) + 1} of ${THEME_ORDER.length})`);
+  setMyTheme(next);
+  const r = me.id && roomAt(me.x, me.y);
+  if (r && r.style) toast(`🎨 Your style: ${THEMES[next].title}. You'll see it in the lobby; ${r.name} has its own look.`);
+  else { startFade(); applyTheme(next); if (me.id) toast(`🎨 Style: ${THEMES[next].title}  (${THEME_ORDER.indexOf(next) + 1} of ${THEME_ORDER.length})`); }
 }
 document.getElementById('style').onclick = cycleTheme;
+
+// cross-fade: keep a copy of the last frame and fade it out over the new look
+const fadeCv = document.createElement('canvas');
+let fadeAt = -1e9;
+function startFade() {
+  if (!cv.width) return;
+  fadeCv.width = cv.width; fadeCv.height = cv.height;
+  fadeCv.getContext('2d').drawImage(cv, 0, 0);
+  fadeAt = performance.now();
+}
+function drawFade(now) {
+  const t = (now - fadeAt) / 500;
+  if (t >= 1) return;
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1 - t * t;
+  g.drawImage(fadeCv, 0, 0, cv.width, cv.height); g.restore();
+}
+
+// Dim styles (Moody): darken everything, except pools of light round lamps, tables and people.
+const darkCv = document.createElement('canvas'), dg = darkCv.getContext('2d');
+function drawDarkness() {
+  const w = Math.ceil(innerWidth / 2), h = Math.ceil(innerHeight / 2);
+  if (darkCv.width !== w || darkCv.height !== h) { darkCv.width = w; darkCv.height = h; }
+  dg.setTransform(1, 0, 0, 1, 0, 0); dg.globalCompositeOperation = 'source-over';
+  dg.clearRect(0, 0, w, h);
+  dg.fillStyle = `rgba(10,6,3,${theme.dark})`; dg.fillRect(0, 0, w, h);
+  dg.setTransform(viewZ / 2, 0, 0, viewZ / 2, (innerWidth / 2 - camX * viewZ) / 2, (innerHeight / 2 - camY * viewZ) / 2);
+  dg.globalCompositeOperation = 'destination-out';
+  const light = (x, y, r, a = 1) => {
+    if (!inView(x - r, y - r, x + r, y + r, 0)) return;
+    const gr = dg.createRadialGradient(x, y, r * 0.15, x, y, r);
+    gr.addColorStop(0, `rgba(0,0,0,${a})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    dg.fillStyle = gr; dg.beginPath(); dg.arc(x, y, r, 0, Math.PI * 2); dg.fill();
+  };
+  for (const f of [...world.lobby.furniture, ...world.rooms.flatMap(r => r.furniture)]) {
+    if (f.kind === 'lamp') light(f.x, f.y, 240);
+    else if (f.kind === 'pooltable') for (const fx of [0.3, 0.7]) light(f.x + f.w * fx, f.y + f.h / 2, f.w * 0.55);
+    else if (f.kind === 'shuffleboard') for (const fx of [0.1, 0.5, 0.9]) light(f.x + f.w * fx, f.y + f.h / 2, 150, 0.8);
+    else if (f.kind === 'bar') light(f.x + f.w / 2, f.y + f.h / 2, f.w * 0.7, 0.8);
+  }
+  light(me.x, me.y, 190, 0.85);
+  for (const p of peers.values()) if (p.hasPos) light(p.x, p.y, 140, 0.75);
+  g.drawImage(darkCv, 0, 0, innerWidth, innerHeight);
+}
 
 function resize() {
   const px = theme.pixel || 0;
@@ -48,7 +101,8 @@ function resize() {
 addEventListener('resize', resize);
 let _savedTheme = 'toy'; // default style for new visitors
 try { _savedTheme = localStorage.getItem('pc-theme') || 'toy'; } catch {}
-applyTheme(_savedTheme);
+setMyTheme(_savedTheme);
+applyTheme(myTheme);
 
 // ---------- Geometry helpers ----------
 function P(x, y, z) { // world point at height z -> where it appears (in world coordinates)
@@ -189,6 +243,7 @@ function drawItem(f) {
       break;
     }
     case 'shuffleboard': Shuffle.draw(f); break;
+    case 'pooltable': Pool.draw(f); break;
     case 'bar': {
       for (let x = f.x + 24; x < f.x + f.w - 10; x += 52) cyl(x, f.y + f.h + 20, 11, 0, 28, T.chair);
       const c = T.bar, p = box(f.x, f.y, f.w, f.h, 0, 46, c, null, 8);
@@ -370,12 +425,14 @@ function drawReactions(list, x, y, r, now) {
 
 // ---------- One frame ----------
 function draw(now, dt = 0.016) {
-  const want = Shuffle.view() || { x: me.x, y: me.y, z: 1 }, ease = 1 - Math.exp(-dt * 5);
+  const want = Shuffle.view() || Pool.view() || { x: me.x, y: me.y, z: 1 }, ease = 1 - Math.exp(-dt * 5);
   viewOX += (want.x - me.x - viewOX) * ease; viewOY += (want.y - me.y - viewOY) * ease;
   viewZ += (want.z - viewZ) * ease;
-  if (Math.abs(viewZ - 1) < 0.002 && !Shuffle.view()) viewZ = 1;
+  if (Math.abs(viewZ - 1) < 0.002 && !Shuffle.view() && !Pool.view()) viewZ = 1;
   viewW = innerWidth / viewZ; viewH = innerHeight / viewZ; camX = me.x + viewOX; camY = me.y + viewOY;
-  const T = theme, myRoom = roomAt(me.x, me.y);
+  const here = roomAt(me.x, me.y), look = (here && here.style) || myTheme;
+  if (look !== themeKey) { startFade(); applyTheme(look); }
+  const T = theme, myRoom = here;
   g.fillStyle = T.outside; g.fillRect(0, 0, innerWidth, innerHeight);
   g.save(); g.translate(innerWidth / 2, innerHeight / 2); g.scale(viewZ, viewZ); g.translate(-camX, -camY);
 
@@ -457,7 +514,9 @@ function draw(now, dt = 0.016) {
     g.fillStyle = theme.ui.bg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, p.x, p.y + 1);
   }
   g.restore();
+  if (T.dark) drawDarkness();
   drawMinimap(now);
+  drawFade(now);
 }
 
 // ---------- Minimap (bottom-right, screen space) ----------
@@ -496,7 +555,8 @@ function drawMinimap(now) {
   }
 
   // the shuffleboard table
-  for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'shuffleboard') {
+  for (const r of world.rooms) for (const f of r.furniture) if (f.kind === 'shuffleboard' || f.kind === 'pooltable') {
+    if (f.kind === 'pooltable') { g.fillStyle = 'rgba(80,190,120,0.8)'; g.fillRect(X(f.x), Y(f.y), f.w * s, f.h * s); continue; }
     g.fillStyle = 'rgba(255,214,150,0.75)'; g.fillRect(X(f.x), Y(f.y), f.w * s, Math.max(2, f.h * s));
   }
 

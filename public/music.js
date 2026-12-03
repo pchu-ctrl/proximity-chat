@@ -9,7 +9,7 @@ const Music = (() => {
     'Jazz Lounge': 'jazz', 'Wine Cellar': 'jazz', 'Record Shop': 'jazz',
     'Studio': 'lofi', 'Tea Room': 'lofi', 'The Library': 'lofi',
     'Greenhouse': 'ambient', 'Observatory': 'ambient', 'Map Room': 'ambient',
-    'Game Room': 'chip', 'Workshop': 'chip', 'Fireside Den': 'folk',
+    'Game Room': 'chip', 'Pool Hall': 'jazz', 'Workshop': 'chip', 'Fireside Den': 'folk',
   };
   const LABEL = { jazz: 'jazz', lofi: 'lo-fi', ambient: 'ambient', chip: 'chiptune', folk: 'acoustic' };
   const TEMPO = { jazz: 100, lofi: 78, ambient: 62, chip: 118, folk: 88 };

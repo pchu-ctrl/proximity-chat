@@ -136,6 +136,31 @@ def place_shuffleboard(rnd, inner, keep):
     return None
 
 
+def place_pooltable(rnd, inner, keep):
+    """A pool table with room all round it for leaning in to take a shot."""
+    rail = PC["RAIL"]
+    w, h = PC["L"] + 2 * rail, PC["W"] + 2 * rail
+    m = 58  # walking room around the table
+    if inner[2] < w + 2 * m or inner[3] < h + 2 * m:
+        return None
+    for _ in range(200):
+        x = rnd.uniform(inner[0] + m, inner[0] + inner[2] - w - m)
+        y = rnd.uniform(inner[1] + m, inner[1] + inner[3] - h - m)
+        around = (x - m, y - m, w + 2 * m, h + 2 * m)
+        if any(overlaps((x, y, w, h), k) for k in keep):
+            continue
+        keep.append(around)
+        return {"kind": "pooltable", "shape": "rect", "x": x, "y": y, "w": w, "h": h, "rail": rail, "solid": True}
+    return None
+
+
+# Each room's name picks its look: when you walk in, the whole view switches to that style.
+ROOM_STYLE = {"Studio": "moody", "Jazz Lounge": "moody", "Wine Cellar": "moody", "Pool Hall": "moody",
+              "Game Room": "neon", "Record Shop": "neon", "Observatory": "pixel",
+              "Map Room": "blueprint", "Workshop": "blueprint",
+              "The Library": "cozy", "Fireside Den": "cozy", "Tea Room": "cozy", "Greenhouse": "toy"}
+
+
 def gen_world(seed=None):
     rnd = random.Random(seed)
     names = rnd.sample(ROOM_NAMES, len(ROOM_NAMES))
@@ -144,11 +169,13 @@ def gen_world(seed=None):
     for row in (0, 1):
         n = rnd.choice([2, 3, 3])
         cuts_by_row.append([0] + [round(i * W / n + rnd.randint(-120, 120)) for i in range(1, n)] + [W])
-    # the widest room becomes the Game Room, with the shuffleboard table in it
-    widest = max(((row, i) for row in (0, 1) for i in range(len(cuts_by_row[row]) - 1)),
-                 key=lambda ri: cuts_by_row[ri[0]][ri[1] + 1] - cuts_by_row[ri[0]][ri[1]])
-    if "Game Room" in names:
-        names.remove("Game Room")
+    # the widest room becomes the Game Room (shuffleboard), the next widest the Pool Hall
+    by_width = sorted(((row, i) for row in (0, 1) for i in range(len(cuts_by_row[row]) - 1)),
+                      key=lambda ri: cuts_by_row[ri[0]][ri[1] + 1] - cuts_by_row[ri[0]][ri[1]], reverse=True)
+    widest, pool_at = by_width[0], by_width[1]
+    for special in ("Game Room", "Pool Hall"):
+        if special in names:
+            names.remove(special)
     for row in (0, 1):
         cuts = cuts_by_row[row]
         n = len(cuts) - 1
@@ -166,8 +193,14 @@ def gen_world(seed=None):
             inner = (x + WALL + 6, y + WALL + 6, w - 2 * WALL - 12, ROOM_H - 2 * WALL - 12)
             furniture = []
             game_room = (row, i) == widest
+            pool_room = (row, i) == pool_at
             if game_room:
                 t = place_shuffleboard(rnd, inner, keep)
+                if t:
+                    furniture.append(t)
+            if pool_room:  # the pool table needs more of the room, so leave a narrower path from the door
+                keep[0] = (dx - 40, dy - 110, DOOR + 80, 110 + WALL) if row == 0 else (dx - 40, dy, DOOR + 80, 110 + WALL)
+                t = place_pooltable(rnd, inner, keep)
                 if t:
                     furniture.append(t)
             if rnd.random() < 0.8:
@@ -180,8 +213,9 @@ def gen_world(seed=None):
                 place(rnd, inner, furniture, make_plant, keep, pad=30)
             for _ in range(rnd.randint(1, 2)):
                 place(rnd, inner, furniture, make_lamp, keep, pad=40)
+            name = "Game Room" if game_room else "Pool Hall" if pool_room else names[len(rooms)]
             rooms.append({
-                "id": f"r{len(rooms)}", "name": "Game Room" if game_room else names[len(rooms)], "x": x, "y": y, "w": w, "h": ROOM_H,
+                "id": f"r{len(rooms)}", "name": name, "style": ROOM_STYLE.get(name), "x": x, "y": y, "w": w, "h": ROOM_H,
                 "floor": rnd.choice(FLOORS), "door": {"x": dx, "y": dy, "w": DOOR, "h": WALL},
                 "furniture": furniture,
             })
@@ -293,6 +327,243 @@ def sb_round_result(pucks):
     leader = 0 if best[1] is None or (best[0] is not None and best[0] > best[1]) else 1
     other = best[1 - leader] if best[1 - leader] is not None else -1
     return leader, sum(sb_points(p["x"]) for p in pucks if p["s"] == leader and p["x"] > other)
+
+
+# ---------------------------------------------------------------- pool
+# Table coordinates: (0, 0) is the top-left corner of the cloth, x along the long side.
+# Like shuffleboard, the server runs every shot; public/pool.js replays the same steps to animate it.
+PC = {"L": 360, "W": 180, "RAIL": 16, "R": 7, "MU": 130.0, "DT": 1 / 120, "E": 0.95, "CE": 0.75,
+      "VMAX": 1000.0, "WOBBLE": 0.01, "WOBBLE_ANGLE": 0.004,
+      # pocket centres and how close a ball's centre must get to drop in
+      "POCKETS": [[0, 0, 16], [180, -3, 13], [360, 0, 16], [0, 180, 16], [180, 183, 13], [360, 180, 16]]}
+SOLIDS, STRIPES = set(range(1, 8)), set(range(9, 16))
+
+
+def pool_step(balls):
+    """Advance one tick. Returns (balls still on the table, potted ball numbers, moving, hardest hit)."""
+    R, MU, DT, E, CE, L, Wd = PC["R"], PC["MU"], PC["DT"], PC["E"], PC["CE"], PC["L"], PC["W"]
+    moving = False
+    hit = 0.0
+    for b in balls:
+        vx, vy = b["vx"], b["vy"]
+        if vx != 0 or vy != 0:
+            sp = math.sqrt(vx * vx + vy * vy)
+            dec = MU * DT
+            if sp <= dec:
+                b["vx"] = 0.0
+                b["vy"] = 0.0
+            else:
+                f = (sp - dec) / sp
+                b["vx"] = vx * f
+                b["vy"] = vy * f
+                moving = True
+            b["x"] = b["x"] + b["vx"] * DT
+            b["y"] = b["y"] + b["vy"] * DT
+    n = len(balls)
+    for i in range(n):
+        a = balls[i]
+        for j in range(i + 1, n):
+            c = balls[j]
+            dx = c["x"] - a["x"]
+            dy = c["y"] - a["y"]
+            d2 = dx * dx + dy * dy
+            if 0 < d2 < 4 * R * R:
+                d = math.sqrt(d2)
+                nx = dx / d
+                ny = dy / d
+                rv = (c["vx"] - a["vx"]) * nx + (c["vy"] - a["vy"]) * ny
+                if rv < 0:
+                    imp = -(1 + E) * rv / 2
+                    a["vx"] = a["vx"] - imp * nx
+                    a["vy"] = a["vy"] - imp * ny
+                    c["vx"] = c["vx"] + imp * nx
+                    c["vy"] = c["vy"] + imp * ny
+                    moving = True
+                    if -rv > hit:
+                        hit = -rv
+                ov = (2 * R - d) / 2
+                a["x"] = a["x"] - nx * ov
+                a["y"] = a["y"] - ny * ov
+                c["x"] = c["x"] + nx * ov
+                c["y"] = c["y"] + ny * ov
+    potted = []
+    left = []
+    for b in balls:
+        dropped = False
+        for px, py, pr in PC["POCKETS"]:
+            ddx = b["x"] - px
+            ddy = b["y"] - py
+            if ddx * ddx + ddy * ddy < pr * pr:
+                dropped = True
+                break
+        if dropped:
+            potted.append(b["n"])
+            continue
+        if b["x"] < R:
+            b["x"] = R
+            if b["vx"] < 0:
+                b["vx"] = -b["vx"] * CE
+        elif b["x"] > L - R:
+            b["x"] = L - R
+            if b["vx"] > 0:
+                b["vx"] = -b["vx"] * CE
+        if b["y"] < R:
+            b["y"] = R
+            if b["vy"] < 0:
+                b["vy"] = -b["vy"] * CE
+        elif b["y"] > Wd - R:
+            b["y"] = Wd - R
+            if b["vy"] > 0:
+                b["vy"] = -b["vy"] * CE
+        left.append(b)
+    return left, potted, moving, hit
+
+
+def pool_simulate(balls):
+    balls = [dict(b) for b in balls]
+    potted = []
+    for _ in range(120 * 20):
+        balls, p, moving, _ = pool_step(balls)
+        potted += p
+        if not moving:
+            break
+    return [{**b, "vx": 0.0, "vy": 0.0} for b in balls], potted
+
+
+def pool_rack():
+    R, L, Wd = PC["R"], PC["L"], PC["W"]
+    d = 2 * R + 0.4
+    spots = [(L * 0.72 + row * d * math.sqrt(3) / 2, Wd / 2 + (k - row / 2) * d) for row in range(5) for k in range(row + 1)]
+    others = [n for n in range(1, 16) if n != 8]
+    random.shuffle(others)
+    # the 8 goes in the middle; the two back corners get one solid and one stripe
+    solid = next(n for n in others if n in SOLIDS)
+    stripe = next(n for n in others if n in STRIPES)
+    others.remove(solid)
+    others.remove(stripe)
+    if random.random() < 0.5:
+        solid, stripe = stripe, solid
+    order = others[:4] + [8] + others[4:9] + [solid] + others[9:] + [stripe]
+    balls = [{"n": n, "x": x, "y": y, "vx": 0.0, "vy": 0.0} for n, (x, y) in zip(order, spots)]
+    return [cue_ball()] + balls
+
+
+def cue_ball(balls=()):
+    """Put the cue ball back at the head spot, sliding it along if something is in the way."""
+    R = PC["R"]
+    x, y = PC["L"] * 0.25, PC["W"] / 2
+    for _ in range(40):
+        if all((b["x"] - x) ** 2 + (b["y"] - y) ** 2 >= (2 * R + 1) ** 2 for b in balls):
+            break
+        x -= 2 * R + 1
+        if x < R:
+            x, y = PC["L"] * 0.25, y + 2 * R + 1
+    return {"n": 0, "x": x, "y": y, "vx": 0.0, "vy": 0.0}
+
+
+pool = {"seats": [None, None], "names": ["", ""], "balls": pool_rack(), "groups": [None, None], "turn": 0,
+        "phase": "waiting", "winner": None, "note": "", "shots": 0}
+
+
+def pool_reset():
+    seated = [i for i in (0, 1) if pool["seats"][i]]
+    pool.update(balls=pool_rack(), groups=[None, None], winner=None, note="", shots=0,
+                phase="playing" if seated else "waiting", turn=seated[0] if seated else 0)
+
+
+def pool_public():
+    return {k: pool[k] for k in ("seats", "names", "balls", "groups", "turn", "phase", "winner", "note", "shots")}
+
+
+def group_left(group, balls):
+    want = SOLIDS if group == "solids" else STRIPES
+    return sum(1 for b in balls if b["n"] in want)
+
+
+def pool_action(pid, name, data):
+    act = data.get("action")
+    seats = pool["seats"]
+    if act == "join":
+        if pid in seats or None not in seats:
+            return None
+        i = seats.index(None)
+        seats[i] = pid
+        pool["names"][i] = name
+        pool_reset()
+        return {"type": "pool", "pool": pool_public(), "note": f"{name} joined the pool table"}
+    if act == "leave":
+        if pid not in seats:
+            return None
+        i = seats.index(pid)
+        seats[i] = None
+        pool["names"][i] = ""
+        pool_reset()
+        return {"type": "pool", "pool": pool_public(), "note": f"{name} left the pool table"}
+    if act == "reset":
+        if pid not in seats:
+            return None
+        pool_reset()
+        return {"type": "pool", "pool": pool_public(), "note": f"{name} racked up a new game"}
+    if act != "shoot" or pool["phase"] != "playing" or seats[pool["turn"]] != pid:
+        return None
+    try:
+        vx, vy = float(data.get("vx")), float(data.get("vy"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(vx) and math.isfinite(vy)):
+        return None
+    sp = math.sqrt(vx * vx + vy * vy)
+    if sp < 15:
+        return None
+    if sp > PC["VMAX"]:
+        vx, vy = vx * PC["VMAX"] / sp, vy * PC["VMAX"] / sp
+    wob = max(-0.03, min(0.03, random.gauss(0, PC["WOBBLE"])))
+    ang = max(-0.012, min(0.012, random.gauss(0, PC["WOBBLE_ANGLE"])))
+    c, sn = math.cos(ang), math.sin(ang)
+    vx, vy = (vx * c - vy * sn) * (1 + wob), (vx * sn + vy * c) * (1 + wob)
+
+    me_ = pool["turn"]
+    other = 1 - me_
+    two = seats[other] is not None
+    before = pool["balls"]
+    start = [dict(b, vx=vx, vy=vy) if b["n"] == 0 else b for b in before]
+    after, potted = pool_simulate(start)
+    pool["shots"] += 1
+    scratch = 0 in potted
+    sunk = [n for n in potted if n not in (0, 8)]
+    groups = pool["groups"]
+    if groups[me_] is None and sunk and not scratch:  # open table: first ball potted picks your group
+        groups[me_] = "solids" if sunk[0] in SOLIDS else "stripes"
+        groups[other] = "stripes" if groups[me_] == "solids" else "solids"
+    mine = SOLIDS if groups[me_] == "solids" else STRIPES if groups[me_] == "stripes" else SOLIDS | STRIPES
+    who = name
+    if 8 in potted:
+        cleared = groups[me_] is not None and group_left(groups[me_], after) == 0
+        if cleared and not scratch:
+            pool.update(phase="won", winner=me_, note=f"{who} sank the 8 and wins! 🎱")
+        elif two:
+            pool.update(phase="won", winner=other,
+                        note=f"{who} sank the 8 too early. {pool['names'][other]} wins!" if not scratch
+                        else f"{who} scratched on the 8. {pool['names'][other]} wins!")
+        else:
+            pool.update(phase="won", winner=None, note="The 8 went down early. Rack them up again!")
+    else:
+        keep_going = not scratch and any(n in mine for n in sunk)
+        if scratch:
+            note = f"Scratch! {who} potted the cue ball."
+        elif sunk:
+            note = f"{who} potted " + ", ".join(map(str, sunk)) + "."
+        else:
+            note = ""
+        if not keep_going and two:
+            pool["turn"] = other
+        if keep_going:
+            note += f" {who} goes again."
+        pool["note"] = note.strip()
+    if scratch:
+        after = [cue_ball(after)] + after
+    pool["balls"] = after
+    return {"type": "pool", "pool": pool_public(), "shot": {"before": before, "vx": vx, "vy": vy, "by": name}}
 
 
 def find_table(world):
@@ -455,6 +726,10 @@ def remove_peer(peer_id):
             msg = game_action(peer_id, "", {"action": "leave"})
             if msg:
                 broadcast({**msg, "note": None})
+        if peer_id in pool["seats"]:
+            msg = pool_action(peer_id, "", {"action": "leave"})
+            if msg:
+                broadcast({**msg, "note": None})
         lock.notify_all()
 
 
@@ -540,7 +815,7 @@ class Handler(SimpleHTTPRequestHandler):
                 broadcast({"type": "peer-joined", "peer": info}, except_id=pid)
                 lock.notify_all()
                 return self._json({"id": pid, "peers": existing, "world": WORLD, "doors": doors,
-                                   "game": game_public(), "sb": SB, "ice": ice})
+                                   "game": game_public(), "sb": SB, "pool": pool_public(), "pc": PC, "ice": ice})
 
             sender = peers.get(data.get("from"))
             if sender is None:
@@ -560,6 +835,10 @@ class Handler(SimpleHTTPRequestHandler):
                 broadcast({"type": "knock", "room": data["room"], "name": name}, except_id=data["from"])
             elif path == "/game":
                 msg = game_action(data["from"], name, data)
+                if msg:
+                    broadcast(msg)
+            elif path == "/pool":
+                msg = pool_action(data["from"], name, data)
                 if msg:
                     broadcast(msg)
             elif path == "/leave":

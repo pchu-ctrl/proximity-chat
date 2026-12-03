@@ -58,6 +58,24 @@ const THEMES = {
     books: ['#ff6b6b', '#ffbe0b', '#3a86ff', '#06d6a0', '#9b5de5', '#2ec4b6'],
   },
 
+  // Dim and moody: dark wood and charcoal, warm lamplight, everything else in shadow.
+  moody: {
+    title: 'Moody',
+    dark: 0.55, // see drawDarkness() in render.js
+    ui: { bg: '#17120f', ink: '#efe6da', muted: '#a39482', panel: 'rgba(32,25,20,0.92)', btn: '#3b3028', accent: '#e0a458', font: SYS_FONT },
+    font: SYS_FONT, nameWeight: '600', nameSize: 12,
+    outside: '#0c0a08', floor: '#2b231e', grid: null, checker: null,
+    floors: ['#2c2520', '#2f2521', '#282328', '#232729', '#2e2821', '#2d2323', '#272922'],
+    fabrics: ['#3f6e6a', '#8e4d3d', '#62495f', '#33454a', '#a0743f', '#55705e'],
+    woods: ['#6e4c31', '#5c3f29', '#7a5533', '#4e3623'],
+    wallSide: '#120e0b', wallTop: '#2e2620', doorSide: '#3a2a1d', doorTop: '#6e4c31',
+    chair: '#4c3c30', leaf: '#43704e', leafDark: '#30583b', pot: '#6e402b', shelf: '#3a2a1d', bar: '#3a2a1d',
+    lampShade: '#ffd79a', lampPole: '#8a7a6a', lampLight: 'rgba(255,186,105,0.32)',
+    shadow: 'rgba(0,0,0,0.4)', outline: null, outlineW: 0, glow: 0, sideShade: 0.62,
+    roomLabel: '#efe6da88', name: '#efe6da', bubbleRing: null, dust: 'rgba(255,210,150,',
+    books: ['#8e4d3d', '#a0743f', '#3f6e6a', '#62495f', '#55705e', '#7a5533'],
+  },
+
   // Retro 8-bit: rendered at low resolution and scaled up with hard pixels.
   pixel: {
     title: 'Pixel',
@@ -95,7 +113,7 @@ const THEMES = {
     books: ['#eaf3ff', '#9fc0ea', '#eaf3ff', '#9fc0ea', '#eaf3ff', '#ffcf5c'],
   },
 };
-const THEME_ORDER = ['toy', 'cozy', 'neon', 'pixel', 'blueprint'];
+const THEME_ORDER = ['toy', 'cozy', 'neon', 'moody', 'pixel', 'blueprint'];
 
 // colour helpers (results cached: these run for every piece of furniture every frame)
 const _shadeCache = new Map();

@@ -231,7 +231,7 @@ const Shuffle = (() => {
     lastPanelAt = performance.now();
     if (!state || !table || !me.id) return;
     const show = nearTable(380);
-    if (!show) { if (panel.style.display !== 'none') panel.style.display = 'none'; lastPanel = ''; return; }
+    if (!show) { if (panel.dataset.owner === 'sb') { panel.style.display = 'none'; panel.dataset.owner = ''; } lastPanel = ''; return; }
     const seat = mySeat(), st = state, left = i => C.PUCKS - st.thrown[i];
     const chip = i => st.seats[i]
       ? `<span class="chip${st.turn === i && st.phase !== 'won' && !anim ? ' turn' : ''}"><i style="background:${COLORS[i]}"></i>${escape(st.names[i])} ${st.score[i]}</span>`
@@ -259,7 +259,8 @@ const Shuffle = (() => {
     if (seat >= 0) buttons.push('<button data-a="leave" class="quiet">Leave</button>');
     const html = `<div class="score">🥌 ${chip(0)}<span class="msg">vs</span>${chip(1)}</div><div class="msg">${msg}</div>${buttons.join('')}`
       + (st.phase === 'waiting' || seat >= 0 && st.shots === 0 ? '<div class="msg" style="font-size:11px;margin-top:4px">Furthest puck takes the round · zones 1/2/3 · 4 if it hangs off the end</div>' : '');
-    if (html !== lastPanel || force) {
+    if (html !== lastPanel || force || panel.dataset.owner !== 'sb') {
+      panel.dataset.owner = 'sb';
       lastPanel = html; panel.innerHTML = html;
       panel.querySelectorAll('button').forEach(b => b.onclick = () => post('/game', { from: me.id, action: b.dataset.a }));
     }

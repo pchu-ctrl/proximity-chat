@@ -101,7 +101,7 @@
   <b>React</b> 1–6 · <b>Mute</b> M · <b>Camera</b> V<br>
   <b>Music</b> N · <b>Style</b> T<br>
   <b>Map</b> click the minimap to walk there<br>
-  <b>Shuffleboard</b> in the Game Room: pull back and let go
+  <b>Shuffleboard</b> &amp; <b>pool</b>: pull back and let go
 </div>
 <div id="sb" class="panel"></div>
 <div id="stick"><div class="knob"></div></div>
@@ -226,6 +226,7 @@ async function join() {
   buildSolids();
   Music.init(ctx, world);
   Shuffle.init(res.game, res.sb);
+  Pool.init(res.pool, res.pc);
   [me.x, me.y] = spawnPoint();
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
@@ -355,6 +356,7 @@ async function rejoin() {
   me.id = res.id; ack = 0; doors = res.doors;
   if (res.ice) ICE = res.ice;
   Shuffle.setState(res.game);
+  Pool.setState(res.pool);
   for (const info of res.peers) connectTo(info, true);
   toast('Reconnected');
 }
@@ -376,6 +378,8 @@ function handle(m) {
     if (mine && mine.id === m.room) toast(`🚪 ${m.name} ${m.open ? 'opened' : 'closed'} the door`);
   } else if (m.type === 'game') {
     Shuffle.onMessage(m);
+  } else if (m.type === 'pool') {
+    Pool.onMessage(m);
   } else if (m.type === 'knock') {
     const mine = roomAt(me.x, me.y);
     if (mine && mine.id === m.room) { toast(`🚪 ${m.name} is knocking`); knockSound(); }
@@ -645,7 +649,7 @@ addEventListener('blur', () => { keys.clear(); steer = null; joy = null; });
 const cv = document.getElementById('c'), g = cv.getContext('2d');
 cv.addEventListener('pointerdown', e => {
   if (!me.id) return;
-  if (Shuffle.pointerDown(e)) return; // grabbed the shuffleboard puck
+  if (Shuffle.pointerDown(e) || Pool.pointerDown(e)) return; // lining up a shot
   // tapped the minimap? walk to that spot
   const m = minimapBox();
   if (e.clientX >= m.x - 4 && e.clientX <= m.x + m.w + 4 && e.clientY >= m.y - 4 && e.clientY <= m.y + m.h + 4) {
@@ -832,6 +836,7 @@ function frame(now) {
 
   Music.update(me.x, me.y);
   Shuffle.update(dt);
+  Pool.update(dt);
   draw(now, dt);
   updateList();
   requestAnimationFrame(frame);
@@ -860,5 +865,6 @@ function updateList() {
 <script src="render.js"></script>
 <script src="music.js"></script>
 <script src="shuffleboard.js"></script>
+<script src="pool.js"></script>
 </body>
 </html>
