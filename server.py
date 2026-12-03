@@ -704,6 +704,13 @@ def gen_open(seed=None):
             if f: placed.append(f)
             for _ in range(3):
                 place(rnd, area, placed, make_table, keep, pad=50)
+        # the area's stereo: its music comes from here, and anyone can turn it up or down
+        # (kept clear of where the neon signs will hang)
+        if ZONE_VIBE[name].get("signs"):
+            wy = 0 if top else Hd - 120
+            keep += [(zx + zw * f - 120, wy, 240, 120) for f in (0.3, 0.72)]
+        stereo = against_wall(rnd, area, placed, keep, "stereo", 80, 34, sides=(wall_side,), pad=40) or \
+            against_wall(rnd, area, placed, keep, "stereo", 80, 34, pad=40)
         corner_plants(rnd, area, placed, keep, 1)
         free_lamps(rnd, area, placed, keep, max(0, 2 - sum(f["kind"] == "lamp" for f in placed)))
         vibe = ZONE_VIBE[name]
@@ -715,9 +722,11 @@ def gen_open(seed=None):
                                "color": vibe["neon"][i % 2], "solid": False})
         common += placed
         # where the area's music comes from, and a patch of floor that marks it out
-        mus = next((f for f in placed if f["kind"] in ("piano", "fireplace", "pooltable", "shuffleboard")), None)
+        mus = stereo or next((f for f in placed if f["kind"] in ("piano", "fireplace", "pooltable", "shuffleboard")), None)
         cx_, cy_ = (mus["x"] + mus["w"] / 2, mus["y"] + mus["h"] / 2) if mus else (zx + zw / 2, zy + zh_ / 2)
-        zones.append({"id": f"z{len(zones)}", "name": name, "x": cx_, "y": cy_, "r": 230, "vibe": vibe,
+        if stereo:
+            stereo["zone"] = f"z{len(zones)}"
+        zones.append({"id": f"z{len(zones)}", "name": name, "x": cx_, "y": cy_, "r": 260, "vibe": vibe,
                       "rect": [zx, zy, zw, zh_], "strip": [zx + 30, WALL + 4 if top else Hd - WALL - 4, zx + zw - 30]})
         areas.append({"id": f"a{len(areas)}", "name": name, "x": zx - 8, "y": zy - 8 if top else zy, "w": zw + 16,
                       "h": zh_ + 8, "floor": ZONE_FLOOR[name]})
@@ -1090,6 +1099,17 @@ def find_table(world):
 WORLD = gen_world(os.environ.get("WORLD_SEED"))
 WORLD["id"] = uuid.uuid4().hex[:8]  # changes on every restart, so clients know the layout changed
 ROOM_IDS = {r["id"] for r in WORLD["rooms"]}
+
+# Every piece of furniture gets an id; the lighter pieces can be pushed around, and where they end
+# up is shared with everyone (and given to people who join later).
+MOVABLE = {"armchair", "sofa", "coffeetable", "table", "hightable", "plant", "lamp", "bench"}
+ITEMS = {}
+for _f in [f for r in WORLD["rooms"] for f in r["furniture"]] + WORLD["lobby"]["furniture"]:
+    _f["id"] = f"f{len(ITEMS)}"
+    _f["movable"] = _f["kind"] in MOVABLE
+    ITEMS[_f["id"]] = _f
+# stereo volume for each area (0 = off, 1 = loud)
+STEREO = {z["id"]: 0.7 for z in WORLD.get("zones", [])}
 GAME_ROOM, TABLE = find_table(WORLD)
 
 # ---------------------------------------------------------------- presence
@@ -1255,6 +1275,175 @@ def reaper():
                 remove_peer(pid)
 
 
+# ---------------------------------------------------------------- cats
+# A few cats live here. They wander about, sit and wash, curl up somewhere cosy for a nap (by the
+# fire, on a sofa, on a rug) and come over to people now and then. Click one to pet it: it purrs,
+# and for a while it follows whoever petted it. The server decides where they go so everyone sees
+# the same cats; each move is sent as "walk from A to B between these times" and clients animate it.
+CAT_KINDS = [("Miso", "ginger"), ("Pepper", "black"), ("Biscuit", "grey"), ("Mochi", "white"), ("Toast", "tabby")]
+CAT_COUNT = 3
+
+
+def _blocked_point(x, y):
+    m = WALL + 20
+    if x < m or y < m or x > WORLD["w"] - m or y > WORLD["h"] - m:
+        return True
+    for r in WORLD["rooms"]:
+        if r["x"] - 30 < x < r["x"] + r["w"] + 30 and r["y"] - 30 < y < r["y"] + r["h"] + 30:
+            return True
+    for w in WORLD.get("walls", []):
+        if w["x"] - 20 < x < w["x"] + w["w"] + 20 and w["y"] - 20 < y < w["y"] + w["h"] + 20:
+            return True
+    for f in WORLD["lobby"]["furniture"]:  # cats hop onto most things, but not the game tables
+        if f["kind"] in ("pooltable", "shuffleboard", "island", "counter", "fridge") and \
+                f["x"] - 10 < x < f["x"] + f["w"] + 10 and f["y"] - 10 < y < f["y"] + f["h"] + 10:
+            return True
+    return False
+
+
+def _clear_path(x0, y0, x1, y1):
+    n = max(1, int(math.hypot(x1 - x0, y1 - y0) / 20))
+    return all(not _blocked_point(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1))
+
+
+def _cosy_spots():
+    """Places a cat might curl up: in front of the fire, on sofas and armchairs, on rugs, the piano."""
+    out = []
+    for f in WORLD["lobby"]["furniture"]:
+        k = f["kind"]
+        if k == "fireplace":
+            out += [(f["x"] + f["w"] / 2 + dx, (f["y"] + f["h"] + 55) if f.get("facing") == "down" else (f["y"] - 55)) for dx in (-40, 0, 40)]
+        elif k == "firepit":
+            out.append((f["x"] + 70, f["y"] + 20))
+        elif k in ("sofa", "armchair", "bench", "piano", "coffeetable"):
+            out.append((f["x"] + f["w"] / 2, f["y"] + f["h"] / 2))
+        elif k == "rug":
+            out.append((f["x"] + f["w"] * random.uniform(0.25, 0.75), f["y"] + f["h"] * random.uniform(0.25, 0.75)))
+    return out
+
+
+cats = []
+
+
+def cat_pos(c, now):
+    if now >= c["t1"] or c["t1"] <= c["t0"]:
+        return c["tx"], c["ty"]
+    k = (now - c["t0"]) / (c["t1"] - c["t0"])
+    return c["x"] + (c["tx"] - c["x"]) * k, c["y"] + (c["ty"] - c["y"]) * k
+
+
+def cat_public(c):
+    return {k: c[k] for k in ("id", "name", "coat", "x", "y", "tx", "ty", "t0", "t1", "mode", "follow")}
+
+
+def cat_walk(c, now, tx, ty, then, then_for, speed=None):
+    x, y = cat_pos(c, now)
+    sp = speed or random.uniform(45, 75)
+    c.update(x=x, y=y, tx=tx, ty=ty, t0=now, t1=now + math.hypot(tx - x, ty - y) / sp, mode="walk",
+             then=then, then_for=then_for)
+    c["until"] = c["t1"]
+
+
+def cat_rest(c, now, mode, secs):
+    x, y = cat_pos(c, now)
+    c.update(x=x, y=y, tx=x, ty=y, t0=now, t1=now, mode=mode, until=now + secs)
+
+
+def cat_target(c, now, near=None, radius=500):
+    x, y = cat_pos(c, now)
+    for _ in range(40):
+        if near:
+            tx, ty = near
+        else:
+            a = random.uniform(0, math.tau)
+            d = random.uniform(120, radius)
+            tx, ty = x + math.cos(a) * d, y + math.sin(a) * d
+        if not _blocked_point(tx, ty) and _clear_path(x, y, tx, ty):
+            return tx, ty
+        near = None
+    return None
+
+
+def cat_decide(c, now):
+    """The cat has finished what it was doing: what next?"""
+    if c["mode"] == "walk":  # arrived
+        return cat_rest(c, now, c.get("then") or "sit", c.get("then_for") or random.uniform(3, 8))
+    if c.get("follow") and now < c.get("follow_until", 0) and c.get("follow_at"):
+        fx, fy = c["follow_at"]
+        x, y = cat_pos(c, now)
+        d = math.hypot(fx - x, fy - y)
+        if d > 90:
+            k = (d - 60) / d
+            t = cat_target(c, now, (x + (fx - x) * k, y + (fy - y) * k))
+            if t:
+                return cat_walk(c, now, *t, "sit", random.uniform(1.5, 3), speed=random.uniform(90, 130))
+        return cat_rest(c, now, "sit", 1.5)
+    c["follow"] = None
+    roll = random.random()
+    if roll < 0.3:  # off for a nap somewhere cosy
+        spots = _cosy_spots()
+        random.shuffle(spots)
+        for s in spots[:8]:
+            t = cat_target(c, now, s)
+            if t and t == s:
+                return cat_walk(c, now, *t, "sleep", random.uniform(30, 80))
+    if roll < 0.45:
+        return cat_rest(c, now, "groom", random.uniform(4, 9))
+    t = cat_target(c, now)
+    if t:
+        return cat_walk(c, now, *t, random.choice(["sit", "sit", "groom"]), random.uniform(3, 10))
+    return cat_rest(c, now, "sit", 3)
+
+
+def make_cats():
+    rnd = random.Random()
+    now = time.time()
+    for i, (name, coat) in enumerate(rnd.sample(CAT_KINDS, CAT_COUNT)):
+        for _ in range(200):
+            x, y = rnd.uniform(100, WORLD["w"] - 100), rnd.uniform(100, WORLD["h"] - 100)
+            if not _blocked_point(x, y):
+                break
+        c = {"id": f"c{i}", "name": name, "coat": coat, "x": x, "y": y, "tx": x, "ty": y, "t0": now, "t1": now,
+             "mode": "sit", "until": now + rnd.uniform(1, 6), "follow": None}
+        cats.append(c)
+
+
+def cat_action(pid, name, data):
+    c = next((c for c in cats if c["id"] == data.get("id")), None)
+    if not c:
+        return None
+    now = time.time()
+    act = data.get("action")
+    if act == "pet":
+        cat_rest(c, now, "purr", 6)
+        c.update(follow=pid, follow_until=now + 40, follow_at=None)
+        return {"type": "cat", "cat": cat_public(c), "now": now, "petted_by": name}
+    if act == "here" and c.get("follow") == pid:  # the person it's following says where they are
+        try:
+            c["follow_at"] = (float(data["x"]), float(data["y"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    return None
+
+
+def cat_loop():
+    while True:
+        time.sleep(0.25)
+        with lock:
+            now = time.time()
+            changed = False
+            for c in cats:
+                if c["follow"] and c["follow"] not in peers:
+                    c["follow"] = None
+                if now >= c["until"]:
+                    cat_decide(c, now)
+                    changed = True
+                    if peers:
+                        broadcast({"type": "cat", "cat": cat_public(c), "now": now})
+            if changed:
+                lock.notify_all()
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=PUBLIC, **kw)
@@ -1378,7 +1567,8 @@ class Handler(SimpleHTTPRequestHandler):
                 broadcast({"type": "peer-joined", "peer": info}, except_id=pid)
                 lock.notify_all()
                 return self._json({"id": pid, "peers": existing, "world": WORLD, "doors": doors,
-                                   "game": game_public(), "sb": SB, "pool": pool_public(), "pc": PC, "ice": ice})
+                                   "game": game_public(), "sb": SB, "pool": pool_public(), "pc": PC, "ice": ice,
+                                   "stereo": STEREO, "cats": [cat_public(c) for c in cats], "now": time.time()})
 
             sender = peers.get(data.get("from"))
             if sender is None:
@@ -1404,6 +1594,27 @@ class Handler(SimpleHTTPRequestHandler):
                 msg = pool_action(data["from"], name, data)
                 if msg:
                     broadcast(msg)
+            elif path == "/item":       # someone pushed a piece of furniture
+                f = ITEMS.get(data.get("id"))
+                try:
+                    x, y = float(data["x"]), float(data["y"])
+                except (KeyError, TypeError, ValueError):
+                    f = None
+                if f and f["movable"]:
+                    f["x"] = min(max(x, 0.0), WORLD["w"])
+                    f["y"] = min(max(y, 0.0), WORLD["h"])
+                    broadcast({"type": "item", "id": f["id"], "x": f["x"], "y": f["y"]}, except_id=data["from"])
+            elif path == "/cat":
+                msg = cat_action(data["from"], name, data)
+                if msg:
+                    broadcast(msg)
+            elif path == "/stereo" and data.get("zone") in STEREO:
+                try:
+                    STEREO[data["zone"]] = min(max(float(data.get("vol", 0)), 0.0), 1.0)
+                except (TypeError, ValueError):
+                    pass
+                broadcast({"type": "stereo", "zone": data["zone"], "vol": STEREO[data["zone"]], "name": name},
+                          except_id=data["from"])
             elif path == "/leave":
                 remove_peer(data["from"])
             else:
@@ -1414,5 +1625,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=reaper, daemon=True).start()
+    make_cats()
+    threading.Thread(target=cat_loop, daemon=True).start()
     print(f"Proximity chat running at http://localhost:{PORT}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

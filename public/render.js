@@ -418,6 +418,7 @@ function drawItem(f) {
       break;
     }
     case 'fireplace': drawFireplace(f); break;
+    case 'stereo': Stereo.draw(f); break;
     case 'coffeetable': {
       const p = box(f.x, f.y, f.w, f.h, 0, 18, wood(f.color), null, 4);
       g.fillStyle = '#e9e2d0'; rr(p.x + 12 * p.k, p.y + 10 * p.k, 30 * p.k, 22 * p.k, 2 * p.k); g.fill(); // a book
@@ -815,10 +816,10 @@ function drawReactions(list, x, y, r, now) {
 
 // ---------- One frame ----------
 function draw(now, dt = 0.016) {
-  const want = Shuffle.view() || Pool.view() || { x: me.x, y: me.y, z: 1 }, ease = 1 - Math.exp(-dt * 5);
+  const want = Shuffle.view() || Pool.view() || Seats.view() || { x: me.x, y: me.y, z: 1 }, ease = 1 - Math.exp(-dt * 4);
   viewOX += (want.x - me.x - viewOX) * ease; viewOY += (want.y - me.y - viewOY) * ease;
   viewZ += (want.z - viewZ) * ease;
-  if (Math.abs(viewZ - 1) < 0.002 && !Shuffle.view() && !Pool.view()) viewZ = 1;
+  if (Math.abs(viewZ - 1) < 0.002 && want.z === 1) viewZ = 1;
   viewW = innerWidth / viewZ; viewH = innerHeight / viewZ; camX = me.x + viewOX; camY = me.y + viewOY;
   if (themeKey !== myTheme) applyTheme(myTheme);
   const T = theme, myRoom = roomAt(me.x, me.y);
@@ -865,6 +866,7 @@ function draw(now, dt = 0.016) {
   }
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.f();
+  Cats.draw(now);
 
   // closed rooms you're not in are dimmed: you can see in, but can't hear
   for (const r of world.rooms) if (!doors[r.id] && r !== myRoom) {
@@ -894,6 +896,7 @@ function draw(now, dt = 0.016) {
     }
   }
   drawReactions(me.reactions, me.x, me.y, BUBBLE_ME, now);
+  Seats.drawHints(now);
   const near = doorNear();
   if (near) {
     const d = near.door, label = `E · ${doorLabel(near)}`, p = P(d.x + d.w / 2, d.y + d.h / 2, DOOR_H);

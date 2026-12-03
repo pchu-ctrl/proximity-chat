@@ -74,6 +74,7 @@ const Music = (() => {
       rooms.set(r.id, { room: r, style, out, filter, gain, panner, key: KEYS[i % KEYS.length], track, pos: Math.random(),
         tempo: TEMPO[style] * (0.95 + ((i * 37) % 10) / 100), active: false, next: 0, step: 0, target: 0, quietSince: 0 });
     });
+    for (const [id, v] of Object.entries(pendingStereo)) { const R = rooms.get(id); if (R) R.stereo = v; }
     setInterval(schedule, 50);
   }
 
@@ -90,6 +91,7 @@ const Music = (() => {
         const dx = r.x - x, dy = r.y - y, d = Math.hypot(dx, dy);
         v = d < r.r ? 1 : Math.max(0, 1 - (d - r.r) / ZONE_FADE) ** 1.6;
         if (here) { v *= 0.12; muffled = true; }
+        v *= R.stereo ?? 1; // its stereo's volume knob
         pan = Math.max(-0.8, Math.min(0.8, dx / 500));
       } else if (here === r) v = 1;
       else if (doors[r.id]) {
@@ -106,6 +108,8 @@ const Music = (() => {
     }
   }
 
+  function setStereo(id, vol) { const R = rooms.get(id); if (R) R.stereo = vol; else pendingStereo[id] = vol; }
+  const pendingStereo = {};
   function duck(roomId) { const R = rooms.get(roomId); if (R && ac) R.duckUntil = ac.currentTime + 4; }
 
   function toggle() {
@@ -270,5 +274,5 @@ const Music = (() => {
     },
   };
 
-  return { init, unlock, update, toggle, duck, get playing() { return players.map(p => p.room && { room: p.room.room.name, at: Math.round(p.el.currentTime), paused: p.el.paused }); }, styleLabel: id => LABEL[(rooms.get(id) || {}).style] || 'music' };
+  return { init, unlock, update, toggle, duck, setStereo, get playing() { return players.map(p => p.room && { room: p.room.room.name, at: Math.round(p.el.currentTime), paused: p.el.paused }); }, styleLabel: id => LABEL[(rooms.get(id) || {}).style] || 'music' };
 })();

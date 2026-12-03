@@ -61,6 +61,16 @@
   body:not(.touch) #piano { width:min(520px, calc(100vw - 500px)); }
   @media (max-width: 900px) { body:not(.touch) #piano { width:calc(100vw - 24px); bottom:170px; } }
   body.at-piano #help { display:none !important; }
+  /* the stereo in each area */
+  #stereo { left:50%; bottom:16px; transform:translateX(-50%); padding:8px 12px; z-index:3; max-width:calc(100vw - 24px); box-sizing:border-box; }
+  body.touch #stereo { bottom:150px; }
+  body.at-piano #stereo { bottom:200px; } body.touch.at-piano #stereo { bottom:340px; }
+  body.at-stereo #help { display:none !important; }
+  #stereo .st-row { display:flex; align-items:center; gap:8px; white-space:nowrap; }
+  #stereo .st-title { font-weight:700; font-size:13px; overflow:hidden; text-overflow:ellipsis; max-width:190px; }
+  #stereo .st-btn { border:0; background:var(--btn); border-radius:8px; width:32px; height:30px; font:inherit; font-size:16px; cursor:pointer; color:var(--ink); }
+  #stereo .st-vol { width:120px; accent-color:var(--accent); }
+  body.touch #stereo .st-title { max-width:110px; }
   body.at-piano #toasts { bottom:340px; } body.touch.at-piano #toasts { bottom:330px; }
   #piano .pk-head { display:flex; justify-content:space-between; align-items:center; font-weight:700; font-size:13px; margin-bottom:6px; }
   #piano .pk-oct { border:0; background:var(--btn); border-radius:8px; padding:3px 10px; font:inherit; cursor:pointer; color:var(--ink); }
@@ -113,6 +123,7 @@
 </div>
 <div id="sb" class="panel"></div>
 <div id="piano" class="panel"></div>
+<div id="stereo" class="panel"></div>
 <div id="stick"><div class="knob"></div></div>
 <div id="toasts"></div>
 <canvas id="c"></canvas>
@@ -239,6 +250,9 @@ async function join() {
   Pool.init(res.pool, res.pc);
   Piano.init(ctx, world);
   Drinks.init(ctx, world);
+  Seats.init(world);
+  Stereo.init(world, res.stereo);
+  Cats.init(ctx, res.cats, res.now);
   [me.x, me.y] = spawnPoint();
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
@@ -397,6 +411,12 @@ function handle(m) {
     Shuffle.onMessage(m);
   } else if (m.type === 'pool') {
     Pool.onMessage(m);
+  } else if (m.type === 'cat') {
+    Cats.onMessage(m);
+  } else if (m.type === 'item') {
+    Seats.onItem(m);
+  } else if (m.type === 'stereo') {
+    Stereo.onMessage(m);
   } else if (m.type === 'knock') {
     const mine = roomAt(me.x, me.y);
     if (mine && mine.id === m.room) { toast(`🚪 ${m.name} is knocking`); knockSound(); }
@@ -631,6 +651,7 @@ const KEYMAP = { ArrowUp:'u', KeyW:'u', ArrowDown:'d', KeyS:'d', ArrowLeft:'l', 
 addEventListener('keydown', e => {
   if (!me.id || e.target.tagName === 'INPUT') return;
   if (Piano.key(e)) return; // at the piano, the letter keys play notes
+  if (Stereo.key(e)) return; // at a stereo, - and = change the volume
   if (KEYMAP[e.code]) { keys.add(KEYMAP[e.code]); walkTarget = null; e.preventDefault(); return; }
   if (e.repeat) return;
   if (e.code === 'Space') { e.preventDefault(); nudgeNearest(); }
@@ -667,6 +688,11 @@ cv.addEventListener('pointerdown', e => {
   // clicked a door you're near?
   const r = doorNear();
   if (r && Math.hypot(wx - (r.door.x + r.door.w / 2), wy - (r.door.y + r.door.h / 2)) < 60) return doorAction(r);
+  // clicked a cat? pet it
+  if (Cats.pointerDown(e)) return;
+  // clicked a seat? sit down. Clicked anywhere else while sitting? get up first
+  if (Seats.pointerDown(e)) return;
+  if (Seats.seated) Seats.stand(wx - me.x, wy - me.y);
   // otherwise: walk there, and keep following your finger (or mouse) for as long as it's held down
   walkTarget = { x: wx, y: wy, stuck: 0 };
   steer = { id: e.pointerId, sx: e.clientX, sy: e.clientY, t0: performance.now() };
@@ -755,9 +781,11 @@ setInterval(() => {
 function moveBy(dx, dy) {
   const stuck = collides(me.x, me.y); // e.g. a door closed on you: let you walk out
   const nx = Math.max(COLLIDE_R, Math.min(world.w - COLLIDE_R, me.x + dx));
-  if (stuck || !collides(nx, me.y)) me.x = nx; else me.vx *= -0.35; // bounce off walls when nudged
+  if (stuck || !collides(nx, me.y)) me.x = nx;
+  else if (!Seats.push(nx, me.y, nx - me.x, 0)) me.vx *= -0.35; // shove light furniture; bounce off walls
   const ny = Math.max(COLLIDE_R, Math.min(world.h - COLLIDE_R, me.y + dy));
-  if (stuck || !collides(me.x, ny)) me.y = ny; else me.vy *= -0.35;
+  if (stuck || !collides(me.x, ny)) me.y = ny;
+  else if (!Seats.push(me.x, ny, 0, ny - me.y)) me.vy *= -0.35;
 }
 
 // ---------- Render loop ----------
@@ -782,6 +810,8 @@ function frame(now) {
     if (d < (walkTarget.steering ? 30 : 8)) { if (!walkTarget.steering) walkTarget = null; }
     else { dx = tx / d; dy = ty / d; }
   }
+  // sitting: stay put, or get up if you're trying to walk
+  if (Seats.hold(dx, dy)) { dx = dy = 0; walkTarget = null; }
   // sprinting drains stamina; you need a little back before you can sprint again
   const wantSprint = (dx || dy) && (keys.has('shift') || now < sprintBurstUntil);
   if (wantSprint && me.stamina > 0 && (me.sprinting || me.stamina > 0.2)) {
@@ -830,6 +860,9 @@ function frame(now) {
   Shuffle.update(dt);
   Pool.update(dt);
   Piano.update();
+  Stereo.update();
+  Seats.update();
+  Cats.update();
   draw(now, dt);
   updateList();
   requestAnimationFrame(frame);
@@ -861,5 +894,8 @@ function updateList() {
 <script src="pool.js"></script>
 <script src="piano.js"></script>
 <script src="drinks.js"></script>
+<script src="seats.js"></script>
+<script src="stereo.js"></script>
+<script src="cats.js"></script>
 </body>
 </html>
