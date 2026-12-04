@@ -1324,6 +1324,37 @@ def _cosy_spots():
 
 cats = []
 
+# The cats' food bowl, on the floor at one end of the kitchen island. Cats get hungry every so often
+# (hungry_at); a hungry cat hangs about the bowl and the people nearby meowing until someone fills
+# it. A full bowl feeds three cats.
+BOWL = {"x": 0, "y": 0, "food": 0}
+BOWL_PORTIONS = 3
+
+
+def place_bowl():
+    isl = next((f for f in WORLD["lobby"]["furniture"] if f["kind"] in ("island", "bar")), None)
+    if not isl:
+        BOWL.update(x=WORLD["w"] / 2, y=WORLD["h"] / 2)
+        return
+    def free(x, y):
+        if _blocked_point(x, y):
+            return False
+        return not any(f["shape"] == "rect" and f["x"] - 25 < x < f["x"] + f["w"] + 25 and f["y"] - 25 < y < f["y"] + f["h"] + 25
+                       for f in WORLD["lobby"]["furniture"] if f["kind"] not in ("rug",))
+    cy = isl["y"] + isl["h"] / 2
+    for x, y in [(isl["x"] - 50, cy), (isl["x"] + isl["w"] + 50, cy), (isl["x"] - 50, cy + 40), (isl["x"] + isl["w"] + 50, cy - 40),
+                 (isl["x"] - 90, cy), (isl["x"] + isl["w"] + 90, cy)]:
+        if free(x, y):
+            BOWL.update(x=x, y=y)
+            return
+    BOWL.update(x=isl["x"] - 50, y=cy)
+
+
+def bowl_spot(c):
+    """Where this cat stands to eat: round the bowl, each cat on its own side."""
+    a = int(c["id"][1:]) * 2.1
+    return BOWL["x"] + math.cos(a) * 26, BOWL["y"] + math.sin(a) * 26
+
 
 def cat_pos(c, now):
     if now >= c["t1"] or c["t1"] <= c["t0"]:
@@ -1333,7 +1364,8 @@ def cat_pos(c, now):
 
 
 def cat_public(c):
-    return {k: c[k] for k in ("id", "name", "coat", "x", "y", "tx", "ty", "t0", "t1", "mode", "follow")}
+    return {**{k: c[k] for k in ("id", "name", "coat", "x", "y", "tx", "ty", "t0", "t1", "mode", "follow")},
+            "hungry": time.time() >= c["hungry_at"]}
 
 
 def cat_walk(c, now, tx, ty, then, then_for, speed=None):
@@ -1364,9 +1396,33 @@ def cat_target(c, now, near=None, radius=500):
     return None
 
 
+def cat_toward(c, now, goal):
+    """A reachable spot that gets the cat closer to goal, for when it can't walk straight there."""
+    x, y = cat_pos(c, now)
+    d0 = math.hypot(goal[0] - x, goal[1] - y)
+    best, bd = None, d0 - 40
+    for _ in range(80):
+        a = random.uniform(0, math.tau)
+        r = random.uniform(80, 450)
+        tx, ty = x + math.cos(a) * r, y + math.sin(a) * r
+        d = math.hypot(goal[0] - tx, goal[1] - ty)
+        if d < bd and not _blocked_point(tx, ty) and _clear_path(x, y, tx, ty):
+            best, bd = (tx, ty), d
+    if best:
+        return best
+    return cat_target(c, now)  # stuck: shuffle somewhere else and try again from there
+
+
 def cat_decide(c, now):
     """The cat has finished what it was doing: what next?"""
     if c["mode"] == "walk":  # arrived
+        if c.get("then") == "eat":
+            if BOWL["food"] > 0 and math.hypot(c["tx"] - BOWL["x"], c["ty"] - BOWL["y"]) < 60:
+                BOWL["food"] -= 1
+                c["hungry_at"] = now + random.uniform(600, 1200)
+                broadcast({"type": "bowl", "bowl": dict(BOWL)})
+                return cat_rest(c, now, "eat", 9)
+            return cat_rest(c, now, "hungry", random.uniform(6, 10))  # someone else got there first
         return cat_rest(c, now, c.get("then") or "sit", c.get("then_for") or random.uniform(3, 8))
     if c.get("follow") and now < c.get("follow_until", 0) and c.get("follow_at"):
         fx, fy = c["follow_at"]
@@ -1379,6 +1435,24 @@ def cat_decide(c, now):
                 return cat_walk(c, now, *t, "sit", random.uniform(1.5, 3), speed=random.uniform(90, 130))
         return cat_rest(c, now, "sit", 1.5)
     c["follow"] = None
+    if now >= c["hungry_at"]:  # food first
+        x, y = cat_pos(c, now)
+        spot = bowl_spot(c)
+        far = math.hypot(x - spot[0], y - spot[1]) > 60
+        if far:  # head for the bowl, a leg at a time if there's furniture in the way
+            if _clear_path(x, y, *spot) and not _blocked_point(*spot):
+                return cat_walk(c, now, *spot, "eat" if BOWL["food"] > 0 else "hungry",
+                                9 if BOWL["food"] > 0 else random.uniform(8, 14), speed=random.uniform(80, 110))
+            t = cat_toward(c, now, spot)
+            if t:
+                return cat_walk(c, now, *t, "hungry", 0.6, speed=random.uniform(80, 110))
+        elif BOWL["food"] > 0:
+            return cat_walk(c, now, *spot, "eat", 9)
+        elif random.random() < 0.3:  # empty bowl: mill about it meowing
+            t = cat_target(c, now, None, radius=160)
+            if t:
+                return cat_walk(c, now, *t, "hungry", random.uniform(5, 9))
+        return cat_rest(c, now, "hungry", random.uniform(8, 14))
     roll = random.random()
     if roll < 0.3:  # off for a nap somewhere cosy
         spots = _cosy_spots()
@@ -1404,11 +1478,19 @@ def make_cats():
             if not _blocked_point(x, y):
                 break
         c = {"id": f"c{i}", "name": name, "coat": coat, "x": x, "y": y, "tx": x, "ty": y, "t0": now, "t1": now,
-             "mode": "sit", "until": now + rnd.uniform(1, 6), "follow": None}
+             "mode": "sit", "until": now + rnd.uniform(1, 6), "follow": None,
+             "hungry_at": now + rnd.uniform(180, 420) + i * 120}
         cats.append(c)
 
 
 def cat_action(pid, name, data):
+    if data.get("action") == "fill":
+        BOWL["food"] = BOWL_PORTIONS
+        now = time.time()
+        for c in cats:  # hungry cats come running
+            if c["mode"] == "hungry":
+                c["until"] = now
+        return {"type": "bowl", "bowl": dict(BOWL), "by": name}
     c = next((c for c in cats if c["id"] == data.get("id")), None)
     if not c:
         return None
@@ -1568,7 +1650,7 @@ class Handler(SimpleHTTPRequestHandler):
                 lock.notify_all()
                 return self._json({"id": pid, "peers": existing, "world": WORLD, "doors": doors,
                                    "game": game_public(), "sb": SB, "pool": pool_public(), "pc": PC, "ice": ice,
-                                   "stereo": STEREO, "cats": [cat_public(c) for c in cats], "now": time.time()})
+                                   "stereo": STEREO, "cats": [cat_public(c) for c in cats], "bowl": BOWL, "now": time.time()})
 
             sender = peers.get(data.get("from"))
             if sender is None:
@@ -1606,8 +1688,8 @@ class Handler(SimpleHTTPRequestHandler):
                     broadcast({"type": "item", "id": f["id"], "x": f["x"], "y": f["y"]}, except_id=data["from"])
             elif path == "/cat":
                 msg = cat_action(data["from"], name, data)
-                if msg:
-                    broadcast(msg)
+                if msg:  # whoever filled the bowl already knows
+                    broadcast(msg, except_id=data["from"] if msg["type"] == "bowl" else None)
             elif path == "/stereo" and data.get("zone") in STEREO:
                 try:
                     STEREO[data["zone"]] = min(max(float(data.get("vol", 0)), 0.0), 1.0)
@@ -1625,6 +1707,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=reaper, daemon=True).start()
+    place_bowl()
     make_cats()
     threading.Thread(target=cat_loop, daemon=True).start()
     print(f"Proximity chat running at http://localhost:{PORT}", flush=True)

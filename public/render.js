@@ -878,6 +878,9 @@ function draw(now, dt = 0.016) {
   g.save(); g.translate(me.x, me.y); g.rotate(spin * now / 60); g.translate(-me.x, -me.y);
   avatar(me.x, me.y, BUBBLE_ME, me.color, me.name + ' (you)', me.level, 1, me.cam && me.vid, true);
   g.restore();
+  // what people are carrying and what they'd like, on top of everyone's bubbles
+  for (const p of drawn.keys()) Needs.drawBadges(p.x, p.y, bubbleR(p), p.need, p.hold);
+  { const st = Needs.state(); Needs.drawBadges(me.x, me.y, BUBBLE_ME, st.need, st.hold); }
   // stamina ring while it's not full
   if (me.stamina < 0.999) {
     const R = BUBBLE_ME + 9;

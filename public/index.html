@@ -251,9 +251,10 @@ async function join() {
   Pool.init(res.pool, res.pc);
   Piano.init(ctx, world);
   Drinks.init(ctx, world);
+  Needs.init();
   Seats.init(world);
   Stereo.init(world, res.stereo);
-  Cats.init(ctx, res.cats, res.now);
+  Cats.init(ctx, res.cats, res.now, res.bowl);
   [me.x, me.y] = spawnPoint();
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
@@ -452,6 +453,8 @@ function handle(m) {
     Pool.onMessage(m);
   } else if (m.type === 'cat') {
     Cats.onMessage(m);
+  } else if (m.type === 'bowl') {
+    Cats.onBowl(m);
   } else if (m.type === 'item') {
     Seats.onItem(m);
   } else if (m.type === 'stereo') {
@@ -507,6 +510,7 @@ function retryPeer(p) {
 
 async function onSignal(p, data) {
   if (data.nudge) return gotNudged(p);
+  if (data.give) return Needs.received(p, data.give);
   if (data.pos) return gotPos(p, data.pos);
   const gen = data.gen || 0;
   if (gen < p.gen) return; // from an attempt that's been replaced
@@ -528,9 +532,10 @@ async function onSignal(p, data) {
   }
 }
 
-function gotPos(p, { x, y, cam, away }) {
+function gotPos(p, { x, y, cam, away, need, hold }) {
   if (typeof x !== 'number' || typeof y !== 'number') return;
   p.tx = x; p.ty = y; p.cam = !!cam; p.away = !!away;
+  p.need = typeof need === 'string' ? need.slice(0, 8) : ''; p.hold = typeof hold === 'string' ? hold.slice(0, 4) : '';
   if (!p.hasPos) { p.x = x; p.y = y; p.hasPos = true; }
 }
 function setupChannel(p, dc) {
@@ -616,6 +621,11 @@ function nudge(p) {
   signal(p.info.id, { nudge: true });
 }
 function nudgeNearest() {
+  if (Needs.holding) { // Space while carrying something: hand it to whoever's closest
+    const p = Needs.nearestTo(NUDGE_RANGE);
+    if (p) Needs.give(p); else toast(`${Needs.holding.emoji} Walk up to someone to hand it over`);
+    return;
+  }
   let best = null, bd = Infinity;
   for (const p of peers.values()) {
     const d = Math.hypot(p.x - me.x, p.y - me.y);
@@ -721,7 +731,7 @@ cv.addEventListener('pointerdown', e => {
   // clicked someone? nudge them if they're next to you, otherwise walk over
   for (const p of peers.values()) {
     if (p.hasPos && Math.hypot(wx - p.x, wy - p.y) < bubbleR(p) + 6) {
-      if (nudgeable(p)) return nudge(p);
+      if (nudgeable(p)) return Needs.give(p) || nudge(p); // carrying something? hand it over
       walkTarget = { x: p.x, y: p.y }; return;
     }
   }
@@ -839,7 +849,7 @@ function sendPos(force) {
   const now = performance.now();
   if (!force && (now - lastSent < 50 || (me.x === lastSentX && me.y === lastSentY))) return;
   lastSent = now; lastSentX = me.x; lastSentY = me.y;
-  const msg = JSON.stringify({ x: me.x, y: me.y, cam: me.cam, away: backgrounded });
+  const msg = JSON.stringify({ x: me.x, y: me.y, cam: me.cam, away: backgrounded, ...Needs.state() });
   for (const p of peers.values()) if (p.dc && p.dc.readyState === 'open') p.dc.send(msg);
 }
 setInterval(() => me.id && sendPos(true), 1000); // heartbeat in case a packet was dropped
@@ -936,6 +946,7 @@ function frame(now) {
   Stereo.update();
   Seats.update();
   Cats.update();
+  Needs.update();
   draw(now, dt);
   updateList();
   requestAnimationFrame(frame);
@@ -970,5 +981,6 @@ function updateList() {
 <script src="seats.js"></script>
 <script src="stereo.js"></script>
 <script src="cats.js"></script>
+<script src="needs.js"></script>
 </body>
 </html>

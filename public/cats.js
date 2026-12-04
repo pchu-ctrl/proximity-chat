@@ -10,11 +10,12 @@ const Cats = (() => {
   };
   const REACH = 130, SIZE = 1.7; // cats are drawn 1.7x so they read next to people's bubbles
   const cats = new Map();
-  let offset = 0, ac = null, purrBuf = null, lastHere = 0;
+  let offset = 0, ac = null, purrBuf = null, lastHere = 0, bowl = null, lastMeowCheck = 0, toldHungry = 0;
+  const BOWL_REACH = 120;
   const hearts = [];
 
-  function init(audioCtx, list, serverNow) {
-    ac = audioCtx; cats.clear();
+  function init(audioCtx, list, serverNow, bowlState) {
+    ac = audioCtx; cats.clear(); bowl = bowlState || null;
     offset = serverNow - Date.now() / 1000;
     for (const c of list || []) cats.set(c.id, { ...c, ang: Math.random() * 6.28, seen: performance.now() });
     if (ac && !recorded) loadPurr();
@@ -72,6 +73,17 @@ const Cats = (() => {
   // ---------- petting ----------
   function pointerDown(e) {
     const w = toWorld(e.clientX, e.clientY);
+    if (bowl) { // the food bowl: fill it
+      const bp = P(bowl.x, bowl.y, 4);
+      if (Math.hypot(w.x - bp.x, w.y - bp.y) < 26) {
+        if (Math.hypot(me.x - bowl.x, me.y - bowl.y) > BOWL_REACH) {
+          toast('🥣 Walk over to the cat bowl to fill it');
+          walkTarget = { x: bowl.x, y: bowl.y + 55, stuck: 0 };
+        } else if (bowl.food > 0) toast(`🥣 The bowl's already got food in it`);
+        else { post('/cat', { from: me.id, action: 'fill' }); bowl.food = 3; rattle(); toast('🥣 You filled the cats\' bowl'); }
+        return true;
+      }
+    }
     let best = null, bd = 36;
     for (const c of cats.values()) {
       const [x, y] = pos(c), p = P(x, y, heightAt(x, y) + 8), d = Math.hypot(w.x - p.x, w.y - p.y);
@@ -86,13 +98,31 @@ const Cats = (() => {
     }
     if (best.mode === 'purr' && best.follow === me.id) { hearts.push({ c: best, t: performance.now(), dx: (Math.random() - 0.5) * 20 }); return true; }
     post('/cat', { from: me.id, id: best.id, action: 'pet' });
-    toast(`🐈 You pet ${best.name}. ${best.mode === 'sleep' ? 'They wake up and purr.' : 'Purrrr…'}`);
+    toast(best.hungry ? `🐈 ${best.name} purrs, but they're hungry. Fill the bowl by the kitchen island` :
+      `🐈 You pet ${best.name}. ${best.mode === 'sleep' ? 'They wake up and purr.' : 'Purrrr…'}`);
     return true;
   }
 
   // the cat you petted follows you for a bit: tell the server where you are now and then
+  function onBowl(m) {
+    bowl = m.bowl;
+    if (m.by && Math.hypot(me.x - bowl.x, me.y - bowl.y) < 700) { toast(`🥣 ${m.by} filled the cats' bowl`); rattle(); }
+  }
+
   function update() {
     const now = performance.now();
+    if (now - lastMeowCheck > 1000) { // hungry cats meow now and then, and let you know once
+      lastMeowCheck = now;
+      for (const c of cats.values()) {
+        if (!c.hungry || c.mode === 'eat' || c.mode === 'sleep') continue;
+        if (Math.random() < 0.18) meow(c);
+        const [x, y] = pos(c);
+        if (now - toldHungry > 90000 && Math.hypot(me.x - x, me.y - y) < 350) {
+          toldHungry = now;
+          toast(`🐈 ${c.name} is hungry. Fill the bowl by the kitchen island`);
+        }
+      }
+    }
     if (now - lastHere < 1200) return;
     for (const c of cats.values()) if (c.follow === me.id) {
       lastHere = now;
@@ -158,6 +188,19 @@ const Cats = (() => {
     src.connect(hi).connect(lo).connect(gn).connect(pn).connect(ac.destination);
     src.start(t, Math.random() * buf.duration); src.stop(t + 6.1);
   }
+  function rattle() { // dry food pouring into a bowl: a quick patter of little clicks
+    if (!ac) return;
+    const t0 = ac.currentTime;
+    for (let i = 0; i < 40; i++) {
+      const t = t0 + i * 0.018 + Math.random() * 0.02, n = ac.createBufferSource();
+      const nb = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.012), ac.sampleRate), d = nb.getChannelData(0);
+      for (let j = 0; j < d.length; j++) d[j] = (Math.random() * 2 - 1) * Math.pow(1 - j / d.length, 4);
+      const bp = ac.createBiquadFilter(), gn = ac.createGain();
+      bp.type = 'bandpass'; bp.frequency.value = 2500 + Math.random() * 2500; bp.Q.value = 6;
+      gn.gain.value = 0.25 * (1 - i / 50);
+      n.buffer = nb; n.connect(bp).connect(gn).connect(ac.destination); n.start(t);
+    }
+  }
   function meow(c) {
     if (!ac) return;
     const [x, y] = pos(c), h = hearing(me.x, me.y, x, y), v = Math.min(1, h.vol);
@@ -184,12 +227,32 @@ const Cats = (() => {
     return 2;
   }
 
+  function drawBowl(now) {
+    if (!bowl || !inView(bowl.x - 40, bowl.y - 40, bowl.x + 40, bowl.y + 40)) return;
+    const p = P(bowl.x, bowl.y, 4), k = p.k;
+    g.fillStyle = 'rgba(0,0,0,0.18)'; g.beginPath(); g.ellipse(p.x + 3, p.y + 4, 17 * k, 12 * k, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#d9534f'; disc(p.x, p.y, 15 * k); g.fill();
+    g.fillStyle = '#b33f3b'; disc(p.x, p.y, 11 * k); g.fill();
+    if (bowl.food > 0) { // kibble
+      g.fillStyle = '#9a6234';
+      for (let i = 0; i < 6 + bowl.food * 4; i++) { const a = i * 2.4, r = (i % 5) * 2 * k; disc(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, 2.2 * k); g.fill(); }
+    }
+    const hungry = [...cats.values()].some(c => c.hungry);
+    if (bowl.food === 0 && Math.hypot(me.x - bowl.x, me.y - bowl.y) < 220) { // "fill me" ring
+      const pulse = (Math.sin(now / 250) + 1) / 2;
+      g.strokeStyle = `rgba(255,255,255,${(hungry ? 0.45 : 0.2) + pulse * 0.35})`; g.lineWidth = 1.5;
+      disc(p.x, p.y, (20 + pulse * 3) * k); g.stroke();
+    }
+  }
+
   function draw(now) {
+    drawBowl(now);
     for (const c of cats.values()) {
       const [x, y] = pos(c);
       if (!inView(x - 40, y - 40, x + 40, y + 40)) continue;
       const walking = moving(c);
       if (walking) c.ang = Math.atan2(c.ty - c.y, c.tx - c.x);
+      else if (c.mode === 'eat' && bowl) c.ang = Math.atan2(bowl.y - y, bowl.x - x);
       const z = heightAt(x, y), p = P(x, y, z), k = p.k, col = COATS[c.coat] || COATS.tabby;
       // shadow
       g.fillStyle = 'rgba(0,0,0,0.18)'; g.beginPath(); g.ellipse(p.x + 4, p.y + 6, 15 * k * SIZE, 10 * k * SIZE, 0, 0, Math.PI * 2); g.fill();
@@ -201,7 +264,13 @@ const Cats = (() => {
       if (Math.hypot(me.x - x, me.y - y) < 170) {
         g.font = `600 11px ${theme.font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
         g.fillStyle = theme.name; g.globalAlpha = 0.85;
-        g.fillText(`${c.name}${c.mode === 'sleep' ? ' 💤' : ''}`, p.x, p.y - 34 * k); g.globalAlpha = 1;
+        g.fillText(`${c.name}${c.mode === 'sleep' ? ' 💤' : c.mode === 'eat' ? ' 😋' : ''}`, p.x, p.y - 34 * k); g.globalAlpha = 1;
+      }
+      if (c.hungry && c.mode !== 'eat' && c.mode !== 'sleep') { // a little thought bubble: food please
+        const bob = Math.sin(now / 300 + c.id.charCodeAt(1)) * 2, bx = p.x + 18 * k, by = p.y - 30 * k + bob;
+        g.fillStyle = 'rgba(255,255,255,0.92)'; disc(bx, by, 11 * k); g.fill();
+        disc(bx - 9 * k, by + 10 * k, 3 * k); g.fill();
+        g.font = `${Math.round(13 * k)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('🥣', bx, by + 1);
       }
       if (c.mode === 'purr' && Math.random() < 0.05) hearts.push({ c, t: now, dx: (Math.random() - 0.5) * 20 });
     }
@@ -250,7 +319,7 @@ const Cats = (() => {
       g.fillStyle = col.body; g.beginPath(); g.ellipse(-1, 0, 10.5, 10, 0, 0, Math.PI * 2); g.fill();
       if (col !== COATS.black && col !== COATS.white) stripes(col, -6, 2, 7);
       const lick = c.mode === 'groom' ? Math.sin(t * 7) * 0.35 : c.mode === 'purr' ? Math.sin(t * 2) * 0.1 : 0;
-      head(col, 8, lick);
+      head(col, c.mode === 'eat' ? 11 + Math.sin(t * 9) * 1.5 : 8, lick);
       if (c.mode === 'groom') { g.fillStyle = col.body; g.beginPath(); g.arc(11, 6 + Math.sin(t * 7) * 2, 3, 0, Math.PI * 2); g.fill(); } // a paw up
     }
   }
@@ -270,5 +339,5 @@ const Cats = (() => {
     g.globalAlpha = Math.min(1, 2.4 - zz); g.fillText('z', 8 + zz * 4, -12 - zz * 8); g.globalAlpha = 1;
   }
 
-  return { init, onMessage, pointerDown, update, draw, catAt };
+  return { init, onMessage, onBowl, pointerDown, update, draw, catAt, get bowl() { return bowl; } };
 })();

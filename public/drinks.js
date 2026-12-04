@@ -1,13 +1,19 @@
-// Drinks on the kitchen island. Walk up and click (or tap) a glass: a gulp, and for 30 seconds your view
-// goes wavy and doubled and your walking wanders a bit. Only you see the wobble; everyone near
-// sees a 🍺 pop up over your head. Glasses refill after a little while.
+// Drinks and snacks on the kitchen island. Walk up and click (or tap) one to pick it up, then hand it
+// to someone (see needs.js); if you're on your own, you just have it. A drink is a gulp, and for 30
+// seconds your view goes wavy and doubled and your walking wanders a bit. Only you see the wobble;
+// everyone near sees a 🍺 pop up over your head. The island restocks after a little while.
 const Drinks = (() => {
   const DURATION = 30, RAMP_IN = 3, RAMP_OUT = 7, REACH = 150, REFILL = 20000;
   const KINDS = [
-    { name: 'beer', body: '#e2a233', top: '#fff6dc', r: 7, h: 16 },
-    { name: 'wine', body: '#8e1b34', top: '#b8324f', r: 6, h: 18, stem: true },
-    { name: 'cocktail', body: '#7fd6b5', top: '#c6f5e2', r: 8, h: 14, stem: true, olive: true },
-    { name: 'whisky', body: '#b8682a', top: '#e6a560', r: 7, h: 10 },
+    { name: 'beer', emoji: '🍺', body: '#e2a233', top: '#fff6dc', r: 7, h: 16 },
+    { name: 'wine', emoji: '🍷', body: '#8e1b34', top: '#b8324f', r: 6, h: 18, stem: true },
+    { name: 'cocktail', emoji: '🍸', body: '#7fd6b5', top: '#c6f5e2', r: 8, h: 14, stem: true, olive: true },
+    { name: 'whisky', emoji: '🥃', body: '#b8682a', top: '#e6a560', r: 7, h: 10 },
+  ];
+  const SNACKS = [
+    { name: 'slice of pizza', emoji: '🍕', snack: true, col: '#f2c14e', dot: '#c0392b' },
+    { name: 'cookie', emoji: '🍪', snack: true, col: '#c58b4c', dot: '#4a2c17' },
+    { name: 'pretzel', emoji: '🥨', snack: true, col: '#a0612b', dot: '#f4efe6' },
   ];
   let glasses = [], drunkAt = -1e9, ac = null, bar = null;
   const copy = document.createElement('canvas'), cg = copy.getContext('2d');
@@ -19,7 +25,7 @@ const Drinks = (() => {
     const n = Math.max(3, Math.floor((bar.w - 40) / 46));
     for (let i = 0; i < n; i++) {
       glasses.push({ x: bar.x + 30 + i * (bar.w - 60) / (n - 1), y: bar.y + bar.h / 2 + (i % 2 ? -10 : 10),
-        kind: KINDS[i % KINDS.length], goneUntil: 0 });
+        kind: i % 3 === 2 ? SNACKS[Math.floor(i / 3) % SNACKS.length] : KINDS[(i - Math.floor(i / 3)) % KINDS.length], goneUntil: 0 });
     }
   }
 
@@ -36,6 +42,17 @@ const Drinks = (() => {
     for (const gl of glasses) {
       if (now < gl.goneUntil) continue;
       const k = gl.kind, z0 = 46;
+      if (k.snack) { // a little plate with something on it
+        const p = cyl(gl.x, gl.y, 11, z0, z0 + 1.5, '#ffffff', '#dcdcdc');
+        g.fillStyle = k.col; disc(p.x, p.y, 6.5 * p.k); g.fill();
+        g.fillStyle = k.dot; for (let j = 0; j < 3; j++) { disc(p.x + Math.cos(j * 2.1) * 3 * p.k, p.y + Math.sin(j * 2.1) * 3 * p.k, 1.3 * p.k); g.fill(); }
+        if (near(gl)) {
+          const pulse = (Math.sin(now / 250) + 1) / 2;
+          g.strokeStyle = `rgba(255,255,255,${0.35 + pulse * 0.4})`; g.lineWidth = 1.5;
+          disc(p.x, p.y, (15 + pulse * 2) * p.k); g.stroke();
+        }
+        continue;
+      }
       if (k.stem) {
         cyl(gl.x, gl.y, 4, z0, z0 + 1, 'rgba(255,255,255,0.6)');
         const a = P(gl.x, gl.y, z0), b = P(gl.x, gl.y, z0 + 8);
@@ -62,19 +79,39 @@ const Drinks = (() => {
       if (now < gl.goneUntil) continue;
       const p = P(gl.x, gl.y, 56);
       if (Math.hypot(w.x - p.x, w.y - p.y) > 20) continue;
-      if (!near(gl)) { toast('🍺 Walk up to the island to grab a drink'); walkTarget = { x: gl.x, y: gl.y + (gl.y > bar.y + bar.h / 2 ? 1 : -1) * 75, stuck: 0 }; return true; }
-      drink(gl); return true;
+      if (!near(gl)) { toast(`${gl.kind.emoji} Walk up to the island to grab that`); walkTarget = { x: gl.x, y: gl.y + (gl.y > bar.y + bar.h / 2 ? 1 : -1) * 75, stuck: 0 }; return true; }
+      if (Needs.holding) { toast(`${Needs.holding.emoji} Your hands are full. Hand that ${Needs.holding.name} to someone first`); return true; }
+      gl.goneUntil = performance.now() + REFILL;
+      Needs.pick({ type: gl.kind.snack ? 'snack' : 'drink', name: gl.kind.name, emoji: gl.kind.emoji });
+      return true;
     }
     return false;
   }
 
-  function drink(gl) {
-    gl.goneUntil = performance.now() + REFILL;
+  // you have a drink (one you grabbed, or one somebody brought you)
+  function drink(item, from) {
     gulp();
     const was = level() > 0;
     drunkAt = performance.now() - (was ? RAMP_IN * 1000 : 0); // another round tops you back up
-    react(was ? '🥴' : '🍺');
-    toast(was ? '🥴 Another one…' : `🍺 Cheers! (${gl.kind.name})`);
+    react(was ? '🥴' : item.emoji);
+    toast(from ? `${item.emoji} ${from} brought you a ${item.name}. Cheers!` : was ? '🥴 Another one…' : `${item.emoji} Cheers! (${item.name})`);
+  }
+  function eat(item, from) {
+    crunch();
+    react(item.emoji);
+    toast(from ? `${item.emoji} ${from} brought you a ${item.name}. Yum!` : `${item.emoji} Mmm, a ${item.name}`);
+  }
+  function crunch() { // a few bitey crunches
+    if (!ac) return;
+    const t0 = ac.currentTime;
+    for (let i = 0; i < 4; i++) {
+      const t = t0 + i * 0.28 + Math.random() * 0.05, n = ac.createBufferSource();
+      const nb = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.09), ac.sampleRate), d = nb.getChannelData(0);
+      for (let j = 0; j < d.length; j++) d[j] = (Math.random() * 2 - 1) * Math.pow(1 - j / d.length, 2) * (Math.random() < 0.3 ? 1 : 0.4);
+      const bp = ac.createBiquadFilter(), gn = ac.createGain();
+      bp.type = 'bandpass'; bp.frequency.value = 1800 + Math.random() * 900; bp.Q.value = 1.2; gn.gain.value = 0.3;
+      n.buffer = nb; n.connect(bp).connect(gn).connect(ac.destination); n.start(t);
+    }
   }
 
   // three swallows: a low thump that drops in pitch, plus a wet click
@@ -137,5 +174,5 @@ const Drinks = (() => {
     g.fillStyle = vg; g.fillRect(0, 0, innerWidth, innerHeight);
   }
 
-  return { init, draw, pointerDown, steer, post, level };
+  return { init, draw, pointerDown, steer, post, level, drink, eat };
 })();
