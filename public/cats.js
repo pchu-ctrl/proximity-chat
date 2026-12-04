@@ -17,6 +17,33 @@ const Cats = (() => {
     ac = audioCtx; cats.clear();
     offset = serverNow - Date.now() / 1000;
     for (const c of list || []) cats.set(c.id, { ...c, ang: Math.random() * 6.28, seen: performance.now() });
+    if (ac && !recorded) loadPurr();
+  }
+  // A real purr (public domain, from Wikimedia Commons; see credits). The synthesised one below is
+  // only a fallback if the recording can't be loaded.
+  let recorded = null;
+  async function loadPurr() {
+    recorded = 'loading';
+    try {
+      const raw = await ac.decodeAudioData(await (await fetch('/music/purr.m4a')).arrayBuffer());
+      // trim the encoder's silence off each end and blend the tail into the head so it loops cleanly
+      const ch = raw.getChannelData(0), quiet = 0.003;
+      let a = 0, b = ch.length - 1;
+      while (a < b && Math.abs(ch[a]) < quiet) a++;
+      while (b > a && Math.abs(ch[b]) < quiet) b--;
+      const fade = Math.floor(raw.sampleRate * 0.08), n = b - a - fade;
+      if (n < raw.sampleRate) throw new Error('purr too short');
+      const out = ac.createBuffer(raw.numberOfChannels, n, raw.sampleRate);
+      let peak = 0;
+      for (let c = 0; c < raw.numberOfChannels; c++) {
+        const src = raw.getChannelData(c), dst = out.getChannelData(c);
+        for (let i = 0; i < n; i++) dst[i] = src[a + i];
+        for (let i = 0; i < fade; i++) { const k = i / fade; dst[i] = src[a + i] * k + src[a + n + i] * (1 - k); }
+        for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(dst[i]));
+      }
+      for (let c = 0; c < out.numberOfChannels; c++) { const d = out.getChannelData(c); for (let i = 0; i < n; i++) d[i] *= 0.8 / (peak || 1); }
+      recorded = out;
+    } catch (e) { console.warn('purr', e); recorded = null; }
   }
   const sNow = () => Date.now() / 1000 + offset;
   function pos(c) {
@@ -118,18 +145,18 @@ const Cats = (() => {
     if (!ac) return;
     const [x, y] = pos(c), h = hearing(me.x, me.y, x, y), v = Math.min(1, h.vol * 1.3);
     if (v < 0.02) return;
-    purrBuf = purrBuf || makePurr();
+    const buf = recorded instanceof AudioBuffer ? recorded : (purrBuf = purrBuf || makePurr());
     const src = ac.createBufferSource(), gn = ac.createGain(), lo = ac.createBiquadFilter(), hi = ac.createBiquadFilter(), pn = ac.createStereoPanner();
-    src.buffer = purrBuf; src.loop = true;
+    src.buffer = buf; src.loop = true;
     src.playbackRate.value = 0.92 + (c.name.charCodeAt(0) % 5) * 0.04; // each cat a touch different
-    lo.type = 'lowpass'; lo.frequency.value = h.muffled ? 300 : 900;
+    lo.type = 'lowpass'; lo.frequency.value = h.muffled ? 300 : 6000;
     hi.type = 'highpass'; hi.frequency.value = 70; // no sub-bass thump
     pn.pan.value = Math.max(-0.8, Math.min(0.8, (x - me.x) / 400));
     const t = ac.currentTime;
     gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.5 * v, t + 0.6);
     gn.gain.setValueAtTime(0.5 * v, t + 5); gn.gain.linearRampToValueAtTime(0, t + 6);
     src.connect(hi).connect(lo).connect(gn).connect(pn).connect(ac.destination);
-    src.start(t, Math.random() * purrBuf.duration); src.stop(t + 6.1);
+    src.start(t, Math.random() * buf.duration); src.stop(t + 6.1);
   }
   function meow(c) {
     if (!ac) return;
