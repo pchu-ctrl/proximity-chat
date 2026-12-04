@@ -270,9 +270,10 @@ function resize() {
   g.imageSmoothingEnabled = !px;
 }
 addEventListener('resize', resize);
-let _savedTheme = 'toy'; // default style for new visitors
-try { _savedTheme = localStorage.getItem('pc-theme') || 'toy'; } catch {}
-setMyTheme(_savedTheme);
+// Everyone gets the same light "toy" style. (There used to be a style switcher; some phones still
+// remember an old dark pick, so forget it.)
+try { localStorage.removeItem('pc-theme'); } catch {}
+setMyTheme('toy');
 applyTheme(myTheme);
 
 // ---------- Geometry helpers ----------
