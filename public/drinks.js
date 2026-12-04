@@ -139,6 +139,58 @@ const Drinks = (() => {
     o.connect(f).connect(og).connect(ac.destination); o.start(t); o.stop(t + 0.65);
   }
 
+  // stumbling: every second or few, a lurch in a random direction, even when you're standing still
+  let nextLurch = 0;
+  function stumble(now) {
+    const L = level(now);
+    if (L < 0.15 || Seats.seated) { nextLurch = Math.max(nextLurch, now + 600); return; }
+    if (now < nextLurch) return;
+    nextLurch = now + (900 + Math.random() * 2300) / (0.6 + 0.4 * L);
+    const a = Math.random() * Math.PI * 2, S = 170 + 330 * L * (0.6 + Math.random() * 0.4);
+    me.vx += Math.cos(a) * S; me.vy += Math.sin(a) * S;
+  }
+
+  // your voice while you're tipsy: everyone else hears it wobble in pitch and go woolly, more so the
+  // drunker you are. Your mic goes through a little effects chain and that's what's sent out; once
+  // you've sobered up the plain mic goes back.
+  let fx = null, lastVoice = 0;
+  function voiceChain() {
+    if (fx || !ac || !localStream) return fx;
+    const mic = localStream.getAudioTracks()[0];
+    if (!mic) return null;
+    const src = ac.createMediaStreamSource(new MediaStream([mic])), out = ac.createMediaStreamDestination();
+    const dry = ac.createGain(), wet = ac.createGain();
+    const dl = ac.createDelay(0.2); dl.delayTime.value = 0.045;
+    for (const [hz, depth] of [[0.8, 0.014], [0.27, 0.01]]) { // two slow wobbles: the pitch sags and swims
+      const o = ac.createOscillator(), og = ac.createGain();
+      o.frequency.value = hz; og.gain.value = depth; o.connect(og).connect(dl.delayTime); o.start();
+    }
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1900;
+    const sh = ac.createWaveShaper(), curve = new Float32Array(1024);
+    for (let i = 0; i < curve.length; i++) { const x = i / 511.5 - 1; curve[i] = Math.tanh(2.2 * x) / Math.tanh(2.2); }
+    sh.curve = curve;
+    dry.gain.value = 1; wet.gain.value = 0;
+    src.connect(dry).connect(out);
+    src.connect(dl).connect(sh).connect(lp).connect(wet).connect(out);
+    return fx = { mic, dry, wet, track: out.stream.getAudioTracks()[0] };
+  }
+  function voice(now) {
+    const L = level(now);
+    if (!L && !fx) return;
+    const f = voiceChain();
+    if (!f) return;
+    f.wet.gain.value = Math.min(1, L * 1.3); f.dry.gain.value = 1 - 0.9 * Math.min(1, L * 1.3);
+    if (now - lastVoice < 400) return;
+    lastVoice = now;
+    const want = L > 0 ? f.track : f.mic; // swap what each connection sends (no reconnecting needed)
+    for (const p of peers.values()) {
+      if (!p.pc) continue;
+      for (const sd of p.pc.getSenders()) {
+        if (sd.track && sd.track.kind === 'audio' && sd.track !== want) sd.replaceTrack(want).catch(() => {});
+      }
+    }
+  }
+
   // turns your walking direction a little, so you weave
   function steer(dx, dy, now) {
     const L = level(now);
@@ -174,5 +226,5 @@ const Drinks = (() => {
     g.fillStyle = vg; g.fillRect(0, 0, innerWidth, innerHeight);
   }
 
-  return { init, draw, pointerDown, steer, post, level, drink, eat };
+  return { init, draw, pointerDown, steer, stumble, voice, post, level, drink, eat };
 })();

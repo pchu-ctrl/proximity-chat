@@ -909,7 +909,9 @@ function frame(now) {
     const n = Math.hypot(dx, dy), sp = SPEED * pace * (me.sprinting ? SPRINT_MULT : 1);
     moveBy(dx / n * sp * dt, dy / n * sp * dt);
   }
-  // sliding after a nudge
+  Drinks.stumble(now); // lurching about after a drink
+  Drinks.voice(now);
+  // sliding after a nudge (or a stumble)
   if (Math.abs(me.vx) + Math.abs(me.vy) > 5) {
     moveBy(me.vx * dt, me.vy * dt);
     const f = Math.exp(-FRICTION * dt); me.vx *= f; me.vy *= f;

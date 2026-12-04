@@ -698,12 +698,10 @@ def gen_open(seed=None):
             for _ in range(3):
                 place_nook(rnd, area, placed, keep, sides=(wall_side, "left" if zx < Wd / 2 else "right"))
             place_lounge(rnd, area, placed, keep)
-            place(rnd, area, placed, make_table, keep, pad=50)
         elif name == "Jazz Lounge":
             f = place_piano(rnd, area, keep)
             if f: placed.append(f)
-            for _ in range(3):
-                place(rnd, area, placed, make_table, keep, pad=50)
+            place_lounge(rnd, area, placed, keep)  # somewhere to sit and listen
         # the area's stereo: its music comes from here, and anyone can turn it up or down
         # (kept clear of where the neon signs will hang)
         if ZONE_VIBE[name].get("signs"):
