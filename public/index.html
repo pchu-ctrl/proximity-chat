@@ -284,6 +284,43 @@ window.addEventListener('pagehide', () => {
   if (me.id) navigator.sendBeacon('/leave', JSON.stringify({ from: me.id }));
 });
 
+// Stepping away. A tab left open in the background, or untouched for ages, shouldn't leave a
+// ghost in the room. If the tab is hidden for 15 minutes, or there's no key, click or tap for
+// 90 minutes (with a minute's warning), you quietly leave and the page goes back to the join
+// screen with a note saying why.
+const AWAY_HIDDEN = 15 * 60e3, AWAY_IDLE = 90 * 60e3, AWAY_WARN = 60e3;
+let lastInput = Date.now(), hiddenSince = document.hidden ? Date.now() : 0, leaving = false, warned = false;
+for (const ev of ['keydown', 'pointerdown', 'touchstart', 'wheel'])
+  addEventListener(ev, () => { lastInput = Date.now(); warned = false; }, { passive: true, capture: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAway(); hiddenSince = document.hidden ? Date.now() : 0; });
+function isAway() {
+  const now = Date.now();
+  return (hiddenSince && now - hiddenSince > AWAY_HIDDEN) || now - lastInput > AWAY_IDLE + AWAY_WARN;
+}
+function goAway() {
+  if (leaving) return;
+  leaving = true;
+  if (me.id) navigator.sendBeacon('/leave', JSON.stringify({ from: me.id }));
+  me.id = null;
+  try { sessionStorage.setItem('pc-away', '1'); } catch {}
+  location.reload();
+}
+function checkAway() {
+  if (!me.id || leaving) return;
+  if (isAway()) return goAway();
+  if (!warned && !document.hidden && Date.now() - lastInput > AWAY_IDLE) {
+    warned = true;
+    toast("👋 Still here? Tap or press a key, or you'll leave the room in a minute");
+  }
+}
+setInterval(checkAway, 15e3);
+try {
+  if (sessionStorage.getItem('pc-away')) {
+    sessionStorage.removeItem('pc-away');
+    errEl.textContent = 'You left the room because you were away for a while. Join again whenever you like.';
+  }
+} catch {}
+
 // ---------- World geometry ----------
 function buildSolids() {
   const T = world.wall;
@@ -371,6 +408,7 @@ async function poll() {
 // The server forgot us (the phone was locked for a while, or the server restarted): join again
 // quietly instead of making everyone reload.
 async function rejoin() {
+  if (leaving || isAway()) { goAway(); return new Promise(() => {}); } // a tab waking up after a long sleep: don't come back as a ghost
   for (const id of [...peers.keys()]) dropPeer(id);
   let res;
   while (true) {

@@ -84,15 +84,34 @@ const Cats = (() => {
   }
 
   // ---------- sounds ----------
-  function makePurr() { // two seconds of purring: rumbly noise pulsing ~25 times a second, breathing in and out
-    const sr = ac.sampleRate, n = Math.floor(sr * 2.2), buf = ac.createBuffer(1, n, sr), d = buf.getChannelData(0);
-    let lp = 0;
-    for (let i = 0; i < n; i++) {
-      const t = i / sr, pulse = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * 26 * t), 3);
-      const breath = 0.55 + 0.45 * Math.sin(2 * Math.PI * t / 2.2);
-      lp += 0.08 * ((Math.random() * 2 - 1) - lp);
-      d[i] = lp * pulse * breath * 3;
+  // A purr is a soft flutter, about 25 a second, riding on the cat's breathing: a longer purr on
+  // the breath out, a slightly quicker, quieter one on the breath in, and a tiny pause between. The
+  // flutter wobbles a little and each beat is a soft swell of breathy rumble rather than a hard
+  // pulse (hard, even pulses are what make it sound like a helicopter).
+  function makePurr() {
+    const sr = ac.sampleRate, segs = [];
+    let len = 0;
+    for (let b = 0; b < 3; b++) { // three breaths, each a little different, so the loop doesn't show
+      const out = 1.15 + Math.random() * 0.35, inn = 0.8 + Math.random() * 0.25;
+      segs.push([len, out, 1, 23 + Math.random() * 2]); len += out + 0.12;
+      segs.push([len, inn, 0.6, 26 + Math.random() * 2]); len += inn + 0.16;
     }
+    const n = Math.floor(sr * len), buf = ac.createBuffer(1, n, sr), d = buf.getChannelData(0);
+    let phase = 0, rate = 25, lp1 = 0, lp2 = 0, peak = 0, si = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      while (si < segs.length - 1 && t >= segs[si + 1][0]) si++;
+      const [s0, sl, amp, base] = segs[si], u = (t - s0) / sl;
+      const env = u >= 0 && u <= 1 ? amp * Math.pow(Math.sin(Math.PI * u), 0.7) : 0;
+      phase += rate / sr;
+      if (phase >= 1) { phase -= 1; rate = base * (0.93 + Math.random() * 0.14); }
+      const beat = 0.35 + 0.65 * Math.pow(Math.sin(Math.PI * phase), 2);
+      const w = Math.random() * 2 - 1;
+      lp1 += 0.1 * (w - lp1); lp2 += 0.1 * (lp1 - lp2);
+      d[i] = (lp2 * 4 * beat + (w - lp1) * 0.05) * env;
+      peak = Math.max(peak, Math.abs(d[i]));
+    }
+    for (let i = 0; i < n; i++) d[i] *= 0.8 / (peak || 1);
     return buf;
   }
   function purr(c) {
@@ -100,14 +119,17 @@ const Cats = (() => {
     const [x, y] = pos(c), h = hearing(me.x, me.y, x, y), v = Math.min(1, h.vol * 1.3);
     if (v < 0.02) return;
     purrBuf = purrBuf || makePurr();
-    const src = ac.createBufferSource(), gn = ac.createGain(), f = ac.createBiquadFilter(), pn = ac.createStereoPanner();
+    const src = ac.createBufferSource(), gn = ac.createGain(), lo = ac.createBiquadFilter(), hi = ac.createBiquadFilter(), pn = ac.createStereoPanner();
     src.buffer = purrBuf; src.loop = true;
-    f.type = 'lowpass'; f.frequency.value = h.muffled ? 220 : 480;
+    src.playbackRate.value = 0.92 + (c.name.charCodeAt(0) % 5) * 0.04; // each cat a touch different
+    lo.type = 'lowpass'; lo.frequency.value = h.muffled ? 300 : 900;
+    hi.type = 'highpass'; hi.frequency.value = 70; // no sub-bass thump
     pn.pan.value = Math.max(-0.8, Math.min(0.8, (x - me.x) / 400));
     const t = ac.currentTime;
-    gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.9 * v, t + 0.4);
-    gn.gain.setValueAtTime(0.9 * v, t + 5); gn.gain.linearRampToValueAtTime(0, t + 6);
-    src.connect(f).connect(gn).connect(pn).connect(ac.destination); src.start(t); src.stop(t + 6.1);
+    gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.5 * v, t + 0.6);
+    gn.gain.setValueAtTime(0.5 * v, t + 5); gn.gain.linearRampToValueAtTime(0, t + 6);
+    src.connect(hi).connect(lo).connect(gn).connect(pn).connect(ac.destination);
+    src.start(t, Math.random() * purrBuf.duration); src.stop(t + 6.1);
   }
   function meow(c) {
     if (!ac) return;
