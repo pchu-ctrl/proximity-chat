@@ -10,7 +10,8 @@
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
     font: 14px/1.4 var(--font); overflow:hidden;
-    -webkit-user-select:none; user-select:none; }
+    -webkit-user-select:none; user-select:none;
+    touch-action:none; -webkit-text-size-adjust:100%; } /* no pinch or double-tap zoom anywhere in the app */
   canvas { display:block; touch-action:none; }
   canvas.pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
   button { font:inherit; color:inherit; }
@@ -527,9 +528,9 @@ async function onSignal(p, data) {
   }
 }
 
-function gotPos(p, { x, y, cam }) {
+function gotPos(p, { x, y, cam, away }) {
   if (typeof x !== 'number' || typeof y !== 'number') return;
-  p.tx = x; p.ty = y; p.cam = !!cam;
+  p.tx = x; p.ty = y; p.cam = !!cam; p.away = !!away;
   if (!p.hasPos) { p.x = x; p.y = y; p.hasPos = true; }
 }
 function setupChannel(p, dc) {
@@ -540,6 +541,7 @@ function setupChannel(p, dc) {
 const linked = p => p.dc && p.dc.readyState === 'open';
 // Shown next to someone's name while there's no direct connection to them.
 function linkNote(p) {
+  if (p.away) return ' · away';
   if (p.pc && p.pc.connectionState === 'connected') return '';
   return p.tries >= 4 && p.pc.connectionState === 'failed' ? " · can't connect" : ' · connecting…';
 }
@@ -779,8 +781,41 @@ stick.addEventListener('pointerup', stickUp);
 stick.addEventListener('pointercancel', stickUp);
 stick.addEventListener('lostpointercapture', stickUp);
 
+// Phones: stop the page zooming. iOS ignores user-scalable=no, so block pinches and double-taps.
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault());
+
+// Not looking at the room (phone locked, another app or tab in front): you're cut off both ways.
+// Your mic and camera go off, you stop hearing everyone, and others see "away" by your name.
+// Coming back puts your mic and camera back how you had them.
+let backgrounded = false, wasMic = false, wasCam = false;
+function setBackgrounded(hidden) {
+  if (!localStream || hidden === backgrounded) return;
+  backgrounded = hidden;
+  const a = localStream.getAudioTracks()[0], v = localStream.getVideoTracks()[0];
+  if (hidden) {
+    wasMic = !!(a && a.enabled); wasCam = !!(v && v.enabled);
+    if (a) a.enabled = false;
+    if (v) v.enabled = false;
+    me.cam = false;
+    if (ctx) ctx.suspend().catch(() => {});
+  } else {
+    if (a) a.enabled = wasMic;
+    if (v) v.enabled = me.cam = wasCam;
+    if (ctx) ctx.resume().catch(() => {});
+    setTimeout(() => { if (ctx && ctx.state !== 'running') toast('🔈 Tap anywhere to hear the room again'); }, 800);
+  }
+  sendPos(true);
+}
+document.addEventListener('visibilitychange', () => setBackgrounded(document.hidden));
+addEventListener('pagehide', () => setBackgrounded(true));
+addEventListener('blur', () => { if (TOUCH) setBackgrounded(true); });   // iOS: switching apps or locking
+addEventListener('focus', () => { if (!document.hidden) setBackgrounded(false); });
+
 const muteBtn = document.getElementById('mute');
 function toggleMute() {
+  if (backgrounded) return;
   const t = localStream.getAudioTracks()[0];
   t.enabled = !t.enabled;
   muteBtn.textContent = t.enabled ? '🎙 Mic on' : '🎙 Muted';
@@ -791,7 +826,7 @@ muteBtn.onclick = toggleMute;
 const camBtn = document.getElementById('cam');
 function toggleCam() {
   const t = localStream.getVideoTracks()[0];
-  if (!t) return;
+  if (!t || backgrounded) return;
   t.enabled = me.cam = !t.enabled;
   camBtn.textContent = me.cam ? '📷 Camera on' : '📷 Camera off';
   camBtn.classList.toggle('off', !me.cam);
@@ -804,7 +839,7 @@ function sendPos(force) {
   const now = performance.now();
   if (!force && (now - lastSent < 50 || (me.x === lastSentX && me.y === lastSentY))) return;
   lastSent = now; lastSentX = me.x; lastSentY = me.y;
-  const msg = JSON.stringify({ x: me.x, y: me.y, cam: me.cam });
+  const msg = JSON.stringify({ x: me.x, y: me.y, cam: me.cam, away: backgrounded });
   for (const p of peers.values()) if (p.dc && p.dc.readyState === 'open') p.dc.send(msg);
 }
 setInterval(() => me.id && sendPos(true), 1000); // heartbeat in case a packet was dropped
