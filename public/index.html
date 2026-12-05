@@ -214,6 +214,7 @@ document.getElementById('joinForm').onsubmit = async (e) => {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume().catch(() => {});
   Music.unlock(ctx); // same reason: iPhones only let music players start during a tap
+  Demo.unlock(ctx);
   try {
     await join();
   } catch (err) {
