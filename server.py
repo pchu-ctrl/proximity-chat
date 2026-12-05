@@ -1635,6 +1635,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True, "people": len(peers)})
         if url.path.startswith("/music/"):
             return self._music(url.path)
+        if url.path == "/demo":  # the same page, with pretend guests (public/demo.js)
+            self.path = "/index.html"
         if url.path != "/poll":
             return super().do_GET()
         q = parse_qs(url.query)

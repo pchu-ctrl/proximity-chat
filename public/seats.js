@@ -61,7 +61,7 @@ const Seats = (() => {
   const allFurniture = () => [...world.lobby.furniture, ...world.rooms.flatMap(r => r.furniture)];
   const seatPos = s => seatsOf(s.f)[s.i];
   function taken(x, y) {
-    for (const p of peers.values()) if (p.hasPos && Math.hypot(p.x - x, p.y - y) < 18) return true;
+    for (const p of people()) if (p.hasPos && Math.hypot(p.x - x, p.y - y) < 18) return true;
     return !!Cats.catAt(x, y);
   }
   const takenMsg = (x, y) => { const c = Cats.catAt(x, y); return c ? `🐈 ${c.name} is ${c.mode === 'sleep' ? 'curled up' : 'sitting'} there` : 'Someone is sitting there'; };
@@ -185,7 +185,7 @@ const Seats = (() => {
     if (a < 0 || b < 0 || c > world.w || d > world.h) return true;
     for (const s of solids) if (s !== f && hits(f, s)) return true;
     for (const r of world.rooms) if (!doors[r.id] && hits(f, r.door)) return true;
-    for (const p of peers.values()) if (p.hasPos && hits(f, { shape: 'circle', x: p.x, y: p.y, r: COLLIDE_R })) return true;
+    for (const p of people()) if (p.hasPos && hits(f, { shape: 'circle', x: p.x, y: p.y, r: COLLIDE_R })) return true;
     return false;
   }
   // you walked into something at (x, y): if it's light enough, shove it and follow it

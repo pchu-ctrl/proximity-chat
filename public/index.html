@@ -31,6 +31,7 @@
   #people .row button { border:0; background:var(--btn); padding:4px 8px; border-radius:8px; cursor:pointer; font-size:12px; flex:none; }
   #people .row button.on { background:var(--accent); color:#fff; }
   #people .note { font-size:11px; color:var(--muted); margin:8px 0 0; line-height:1.4; }
+  #demoBadge { top:12px; left:50%; transform:translateX(-50%); padding:6px 12px; font-size:12px; color:var(--muted); z-index:3; }
   #err { color:#c0392b; margin-top:10px; min-height:1em; }
   #join .credit { margin:12px 0 0; font-size:11px; color:var(--muted); text-align:center; }
   #join .credit a { color:inherit; }
@@ -125,6 +126,7 @@
 <div id="people" class="panel"><h3>Everyone here</h3><div id="plist"></div>
   <p class="note"><b>Mute for me</b> hides their sound and video just for you.
   <b>Remove</b> is a vote: when enough guests agree, they're taken out of the party and can't come back today.</p></div>
+<div id="demoBadge" class="panel">Demo: everyone else here is pretend</div>
 <div id="nearby" class="panel"><h3>Who you can hear</h3><div id="list"></div></div>
 <div id="help" class="panel">
   <b>Move</b> arrows / WASD / click the floor<br>
@@ -176,6 +178,8 @@ const me = { id: null, name: '', color: COLORS[0], x: 0, y: 0, vx: 0, vy: 0, lev
   stamina: 1, sprinting: false, rest: 0, spd: 0 };
 let sprintBurstUntil = 0; // phones: tapping the run button gives a short burst
 const peers = new Map(); // id -> { info, pc, x, y, tx, ty, hasPos, cam, vid, gain, filter, panner, analyser, level, vol, reactions, queue }
+// everyone to draw and list: real guests, plus the pretend ones in demo mode (see demo.js)
+const people = () => Demo.active ? [...peers.values(), ...Demo.bots] : peers.values();
 let world, doors = {}, solids = [];
 let localStream, ctx, localAnalyser;
 const keys = new Set();
@@ -272,6 +276,7 @@ async function join() {
   Seats.init(world);
   Stereo.init(world, res.stereo);
   Cats.init(ctx, res.cats, res.now, res.bowl);
+  Demo.init(ctx, world, res.now);
   [me.x, me.y] = spawnPoint();
   for (const info of res.peers) connectTo(info, true); // newcomer makes the offers
 
@@ -574,6 +579,7 @@ const linked = p => p.dc && p.dc.readyState === 'open';
 // Shown next to someone's name while there's no direct connection to them.
 function linkNote(p) {
   if (p.away) return ' · away';
+  if (p.bot) return '';
   if (p.pc && p.pc.connectionState === 'connected') return '';
   return p.tries >= 4 && p.pc.connectionState === 'failed' ? " · can't connect" : ' · connecting…';
 }
@@ -976,6 +982,7 @@ function frame(now) {
   Stereo.update();
   Seats.update();
   Cats.update();
+  Demo.update();
   Needs.update();
   draw(now, dt);
   updateList();
@@ -1022,7 +1029,7 @@ let lastList = 0;
 function updateList() {
   const now = performance.now();
   if (now - lastList < 200) return; lastList = now;
-  const rows = [...peers.values()].filter(p => p.hasPos).sort((a, b) => b.vol - a.vol);
+  const rows = [...people()].filter(p => p.hasPos && (!p.bot || p.vol > 0.01)).sort((a, b) => b.vol - a.vol);
   listEl.innerHTML = rows.length ? '' : '<div class="hint">Nobody else here yet. Share the link!</div>';
   for (const p of rows) {
     const r = document.createElement('div'); r.className = 'row';
@@ -1046,5 +1053,6 @@ function updateList() {
 <script src="stereo.js"></script>
 <script src="cats.js"></script>
 <script src="needs.js"></script>
+<script src="demo.js"></script>
 </body>
 </html>

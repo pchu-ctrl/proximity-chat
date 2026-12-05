@@ -98,9 +98,9 @@ function drawLighting(now) {
     gr.addColorStop(0, `rgba(0,0,0,${a})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
     dg.fillStyle = gr; dg.beginPath(); dg.arc(x, y, r, 0, Math.PI * 2); dg.fill();
   };
-  const people = (inside) => {
+  const lightPeople = (inside) => {
     if (inside(me.x, me.y)) light(me.x, me.y, 150, 0.7);
-    for (const p of peers.values()) if (p.hasPos && inside(p.x, p.y)) light(p.x, p.y, 120, 0.65);
+    for (const p of people()) if (p.hasPos && inside(p.x, p.y)) light(p.x, p.y, 120, 0.65);
   };
   let any = false;
   // the hall, kitchen, dining room and patio: each lit on its own, like the rooms
@@ -113,7 +113,7 @@ function drawLighting(now) {
     dg.fillStyle = `rgba(${TINT[v.tint] || TINT.warm},${Math.min(0.72, dark * 1.2)})`; dg.fillRect(a.x, a.y, a.w, a.h);
     dg.globalCompositeOperation = 'destination-out';
     lightsIn(world.lobby.furniture.filter(f => inA(a, f.x, f.y) || f.kind === 'stringlights' && a.vibe.outdoor), light, now);
-    people((x, y) => inA(a, x, y) && !roomAt(x, y));
+    lightPeople((x, y) => inA(a, x, y) && !roomAt(x, y));
     dg.restore();
   }
   for (const r of world.rooms) {
@@ -123,7 +123,7 @@ function drawLighting(now) {
     dg.beginPath(); dg.rect(r.x, r.y, r.w, r.h); dg.clip();
     dg.fillStyle = `rgba(${TINT[v.tint] || TINT.warm},${Math.min(0.72, dark * 1.2)})`; dg.fillRect(r.x, r.y, r.w, r.h);
     dg.globalCompositeOperation = 'destination-out';
-    lightsIn(r.furniture, light, now); people((x, y) => roomAt(x, y) === r);
+    lightsIn(r.furniture, light, now); lightPeople((x, y) => roomAt(x, y) === r);
     dg.restore();
   }
   if (any) g.drawImage(darkCv, 0, 0, innerWidth, innerHeight);
@@ -732,7 +732,7 @@ function drawFloor(now) {
   grad.addColorStop(0, me.color + '22'); grad.addColorStop(1, me.color + '00');
   g.fillStyle = grad; disc(me.x, me.y, MAX_HEAR); g.fill();
   // lines to the people you can hear
-  for (const p of peers.values()) if (p.hasPos && p.vol > 0.02) {
+  for (const p of people()) if (p.hasPos && p.vol > 0.02) {
     g.strokeStyle = theme.glow ? `rgba(0,229,255,${p.vol * 0.4})` : `rgba(43,52,55,${p.vol * 0.3})`;
     if (theme === THEMES.blueprint) g.strokeStyle = `rgba(234,243,255,${p.vol * 0.4})`;
     g.lineWidth = 1 + p.vol * 2;
@@ -751,7 +751,7 @@ function spawnDust() {
   const mdx = me.x - lastMeX, mdy = me.y - lastMeY, md = Math.hypot(mdx, mdy);
   if (me.sprinting && md > 0.5) puff(me.x, me.y, mdx / md, mdy / md);
   lastMeX = me.x; lastMeY = me.y;
-  for (const p of peers.values()) {
+  for (const p of people()) {
     if (!p.hasPos || (p.spd || 0) < SPEED * 1.5) continue;
     const dx = p.tx - p.x, dy = p.ty - p.y, d = Math.hypot(dx, dy) || 1;
     if (Math.random() < 0.7) puff(p.x, p.y, dx / d, dy / d);
@@ -859,7 +859,7 @@ function draw(now, dt = 0.016) {
     items.push({ d: distTo(...b), f: () => drawItem(f) });
   }
   const drawn = new Map();
-  for (const p of peers.values()) {
+  for (const p of people()) {
     if (!p.hasPos || !inView(p.x - 60, p.y - 60, p.x + 60, p.y + 60)) continue;
     items.push({ d: Math.hypot(p.x - camX, p.y - camY), f: () => {
       drawn.set(p, avatar(p.x, p.y, bubbleR(p), p.info.color, p.info.name + linkNote(p), p.level, 0.4 + p.vol * 0.6, p.cam && !p.blocked && p.vid, false));
@@ -971,7 +971,7 @@ function drawMinimap(now) {
   g.strokeRect(X(camX - viewW / 2) + 0.5, Y(camY - viewH / 2) + 0.5, viewW * s, viewH * s);
 
   // everyone else: coloured dots, a ring when they're talking
-  for (const p of peers.values()) {
+  for (const p of people()) {
     if (!p.hasPos) continue;
     const px = X(p.x), py = Y(p.y);
     if (p.level > 0.08) { g.strokeStyle = p.info.color; g.lineWidth = 1.5; disc(px, py, 5 + p.level * 4); g.stroke(); }
