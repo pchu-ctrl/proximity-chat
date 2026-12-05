@@ -856,12 +856,15 @@ function draw(now, dt = 0.016) {
     if (f.kind === 'rug' || f.kind === 'neonsign') continue;
     const b = itemBounds(f);
     if (!inView(...b)) continue;
-    items.push({ d: distTo(...b), f: () => drawItem(f) });
+    items.push({ d: distTo(...b), f: () => drawItem(f), b });
   }
-  const drawn = new Map();
+  const drawn = new Map(), pieces = items.filter(it => it.b);
   for (const p of people()) {
     if (!p.hasPos || !inView(p.x - 60, p.y - 60, p.x + 60, p.y + 60)) continue;
-    items.push({ d: Math.hypot(p.x - camX, p.y - camY), f: () => {
+    // someone sitting on a sofa or stool is drawn just after it, so the seat never covers them
+    let d = Math.hypot(p.x - camX, p.y - camY);
+    for (const it of pieces) if (p.x >= it.b[0] && p.x <= it.b[2] && p.y >= it.b[1] && p.y <= it.b[3]) d = Math.min(d, it.d - 0.01);
+    items.push({ d, f: () => {
       drawn.set(p, avatar(p.x, p.y, bubbleR(p), p.info.color, p.info.name + linkNote(p), p.level, 0.4 + p.vol * 0.6, p.cam && !p.blocked && p.vid, false));
     } });
   }
