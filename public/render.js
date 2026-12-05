@@ -862,7 +862,7 @@ function draw(now, dt = 0.016) {
   for (const p of peers.values()) {
     if (!p.hasPos || !inView(p.x - 60, p.y - 60, p.x + 60, p.y + 60)) continue;
     items.push({ d: Math.hypot(p.x - camX, p.y - camY), f: () => {
-      drawn.set(p, avatar(p.x, p.y, bubbleR(p), p.info.color, p.info.name + linkNote(p), p.level, 0.4 + p.vol * 0.6, p.cam && p.vid, false));
+      drawn.set(p, avatar(p.x, p.y, bubbleR(p), p.info.color, p.info.name + linkNote(p), p.level, 0.4 + p.vol * 0.6, p.cam && !p.blocked && p.vid, false));
     } });
   }
   items.sort((a, b) => b.d - a.d);

@@ -22,6 +22,10 @@ from urllib.request import Request, urlopen
 PORT = int(os.environ.get("PORT", 3000))
 PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 STALE_AFTER = 30  # seconds without a poll before a peer is dropped
+# Guests can vote someone out. Enough votes and they're removed and can't rejoin from the same
+# connection (IP) for a day. Votes from people who have since left don't count.
+BAN_FOR = 24 * 3600
+banned = {}  # ip -> time the ban ends
 
 # ---------------------------------------------------------------- world layout
 H = 1600  # (the width is set by the house plan below)
@@ -1264,6 +1268,33 @@ def remove_peer(peer_id):
         lock.notify_all()
 
 
+def votes_needed():
+    """Votes to remove someone: a third of everyone else in the room, but never fewer than 2."""
+    others = len(peers) - 1
+    return max(2, math.ceil(others / 3))
+
+
+def vote_out(voter, target):
+    """Count a vote to remove someone. Returns a message for the voter."""
+    t = peers.get(target)
+    if t is None or target == voter:
+        return {"ok": False}
+    t["votes"].add(voter)
+    t["votes"] &= set(peers)  # people who left don't count
+    got, need = len(t["votes"]), votes_needed()
+    print(f"REPORT {peers[voter]['info']['name']!r} voted to remove {t['info']['name']!r} "
+          f"(ip {t['ip']}) {got}/{need}", flush=True)
+    if got < need:
+        return {"ok": True, "removed": False, "votes": got, "need": need}
+    if t["ip"]:
+        banned[t["ip"]] = time.time() + BAN_FOR
+    print(f"REMOVED {t['info']['name']!r} (ip {t['ip']})", flush=True)
+    name = t["info"]["name"]
+    remove_peer(target)
+    broadcast({"type": "removed", "name": name})
+    return {"ok": True, "removed": True}
+
+
 def reaper():
     while True:
         time.sleep(5)
@@ -1630,9 +1661,19 @@ class Handler(SimpleHTTPRequestHandler):
             msgs = list(p["queue"])
         self._json({"messages": msgs})
 
+    def _ip(self):
+        # Render sits behind a proxy: the visitor's address is the first one it forwards
+        fwd = self.headers.get("X-Forwarded-For", "")
+        return fwd.split(",")[0].strip() or self.client_address[0]
+
     def do_POST(self):
         path = urlparse(self.path).path
         data = self._body()
+        if path == "/join":
+            until = banned.get(self._ip(), 0)
+            if until > time.time():
+                return self._json({"error": "removed",
+                                   "message": "You were removed from this party by other guests. Try again tomorrow."}, 403)
         ice = ice_servers() if path == "/join" else None  # may call out to the TURN provider: not under the lock
         with lock:
             if path == "/join":
@@ -1643,7 +1684,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "color": str(data.get("color") or "#369693")[:16],
                 }
                 existing = [p["info"] for p in peers.values()]
-                peers[pid] = {"info": info, "queue": [], "seen": time.time()}
+                peers[pid] = {"info": info, "queue": [], "seen": time.time(), "ip": self._ip(), "votes": set()}
                 broadcast({"type": "peer-joined", "peer": info}, except_id=pid)
                 lock.notify_all()
                 return self._json({"id": pid, "peers": existing, "world": WORLD, "doors": doors,
@@ -1695,6 +1736,10 @@ class Handler(SimpleHTTPRequestHandler):
                     pass
                 broadcast({"type": "stereo", "zone": data["zone"], "vol": STEREO[data["zone"]], "name": name},
                           except_id=data["from"])
+            elif path == "/remove":     # a vote to remove someone
+                res = vote_out(data["from"], data.get("id"))
+                lock.notify_all()
+                return self._json(res)
             elif path == "/leave":
                 remove_peer(data["from"])
             else:

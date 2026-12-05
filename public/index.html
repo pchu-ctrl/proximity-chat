@@ -24,6 +24,13 @@
   #swatches button { width:28px; height:28px; border-radius:50%; border:3px solid transparent; cursor:pointer; }
   #swatches button.on { border-color:var(--ink); }
   #join .go { width:100%; padding:11px; border:0; border-radius:8px; background:var(--ink); color:#fff; font-weight:600; cursor:pointer; }
+  #join .adult { display:flex; gap:8px; align-items:flex-start; margin:0 0 14px; font-size:13px; color:var(--muted); line-height:1.4; cursor:pointer; }
+  #join .adult input { width:auto; margin:2px 0 0; flex:none; }
+  #people { top:62px; left:12px; width:min(280px, calc(100vw - 24px)); padding:10px 14px; max-height:60vh; overflow:auto; z-index:4; }
+  #people h3 { margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  #people .row button { border:0; background:var(--btn); padding:4px 8px; border-radius:8px; cursor:pointer; font-size:12px; flex:none; }
+  #people .row button.on { background:var(--accent); color:#fff; }
+  #people .note { font-size:11px; color:var(--muted); margin:8px 0 0; line-height:1.4; }
   #err { color:#c0392b; margin-top:10px; min-height:1em; }
   #join .credit { margin:12px 0 0; font-size:11px; color:var(--muted); text-align:center; }
   #join .credit a { color:inherit; }
@@ -103,6 +110,8 @@
     <p>Walk up to a group to hear them. Duck into a side room and close the door for a private chat.</p>
     <input id="name" placeholder="Your name" maxlength="24" autocomplete="off" required>
     <div id="swatches"></div>
+    <label class="adult"><input type="checkbox" id="adult" required>
+      <span>I'm 18 or older. I'll be decent: guests can vote anyone out of the party.</span></label>
     <button class="go" type="submit">Join the room</button>
     <div id="err"></div>
     <p class="credit">Music by Kevin MacLeod (CC BY) · <a href="credits.html" target="_blank">credits</a></p>
@@ -111,7 +120,11 @@
 <div id="hud" class="panel">
   <button id="mute">🎙 Mic on</button>
   <button id="cam">📷 Camera on</button>
+  <button id="peopleBtn">👥 People</button>
 </div>
+<div id="people" class="panel"><h3>Everyone here</h3><div id="plist"></div>
+  <p class="note"><b>Mute for me</b> hides their sound and video just for you.
+  <b>Remove</b> is a vote: when enough guests agree, they're taken out of the party and can't come back today.</p></div>
 <div id="nearby" class="panel"><h3>Who you can hear</h3><div id="list"></div></div>
 <div id="help" class="panel">
   <b>Move</b> arrows / WASD / click the floor<br>
@@ -233,8 +246,11 @@ async function join() {
   ctx.resume().catch(() => {});
   localAnalyser = makeAnalyser(ctx.createMediaStreamSource(new MediaStream(localStream.getAudioTracks())));
   me.vid = makeVideoEl(new MediaStream(localStream.getVideoTracks()));
-  me.cam = localStream.getVideoTracks().length > 0;
-  if (!me.cam) camBtn.style.display = 'none';
+  // everyone starts with the camera off; turn it on when you're ready
+  const vt = localStream.getVideoTracks()[0];
+  if (vt) vt.enabled = false; else camBtn.style.display = 'none';
+  me.cam = false;
+  camBtn.textContent = '📷 Camera off'; camBtn.classList.add('off');
 
   // the free host sleeps when idle; let people know why the first join can be slow
   const slow = setTimeout(() => { goBtn.textContent = 'Waking up the server…'; }, 4000);
@@ -242,6 +258,7 @@ async function join() {
   try { res = await post('/join', { name: me.name, color: me.color }); }
   catch { throw userError("Couldn't reach the server. Check your connection and try again."); }
   finally { clearTimeout(slow); }
+  if (res.error === 'removed') { localStream.getTracks().forEach(t => t.stop()); throw userError(res.message); }
   me.id = res.id;
   world = res.world; doors = res.doors;
   if (res.ice) ICE = res.ice;
@@ -321,6 +338,8 @@ try {
     sessionStorage.removeItem('pc-away');
     errEl.textContent = 'You left the room because you were away for a while. Join again whenever you like.';
   }
+  const why = sessionStorage.getItem('pc-removed');
+  if (why) { sessionStorage.removeItem('pc-removed'); errEl.textContent = why; }
 } catch {}
 
 // ---------- World geometry ----------
@@ -417,6 +436,12 @@ async function rejoin() {
     try { res = await post('/join', { name: me.name, color: me.color }); break; }
     catch { await sleep(2000); }
   }
+  if (res.error === 'removed') { // the other guests voted us out
+    leaving = true;
+    try { sessionStorage.setItem('pc-removed', res.message); } catch {}
+    location.reload();
+    return new Promise(() => {});
+  }
   if (res.world.id !== world.id) { // the server restarted with a new layout
     toast('The space was rebuilt. Reloading…');
     await sleep(1500);
@@ -434,6 +459,7 @@ async function rejoin() {
 function handle(m) {
   if (m.type === 'peer-joined') connectTo(m.peer, false);
   else if (m.type === 'peer-left') dropPeer(m.id);
+  else if (m.type === 'removed') toast(`🚩 ${m.name} was removed by the guests`);
   else if (m.type === 'signal') {
     const p = peers.get(m.from);
     if (!p) return;
@@ -470,6 +496,7 @@ function connectTo(info, isOfferer) {
   if (peers.has(info.id)) return;
   const p = { info, gen: 0, tries: 0, x: 0, y: 0, hasPos: false, level: 0, vol: 0, reactions: [], queue: Promise.resolve() };
   peers.set(info.id, p);
+  drawPeople();
   buildPc(p, isOfferer);
 }
 
@@ -588,6 +615,7 @@ function dropPeer(id) {
   if (p.src) p.src.disconnect();
   if (p.vid) { p.vid.srcObject = null; p.vid.remove(); }
   peers.delete(id);
+  drawPeople();
 }
 
 function makeAnalyser(src) {
@@ -935,7 +963,7 @@ function frame(now) {
     p.level = p.level * 0.7 + levelOf(p.analyser) * 0.3;
     if (p.gain) {
       const t = ctx.currentTime;
-      p.gain.gain.setTargetAtTime(p.vol, t, 0.08);
+      p.gain.gain.setTargetAtTime(p.blocked ? 0 : p.vol, t, 0.08);
       p.filter.frequency.setTargetAtTime(h.muffled ? 900 : 20000, t, 0.1);
       p.panner.pan.setTargetAtTime(Math.max(-0.8, Math.min(0.8, (p.x - me.x) / 400)), t, 0.08);
     }
@@ -954,6 +982,40 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---------- People: mute someone just for you, or vote them out ----------
+const peopleEl = document.getElementById('people'), plistEl = document.getElementById('plist');
+let peopleOpen = false;
+document.getElementById('peopleBtn').onclick = () => {
+  peopleOpen = !peopleOpen;
+  peopleEl.style.display = peopleOpen ? 'block' : 'none';
+  if (peopleOpen) drawPeople();
+};
+function drawPeople() {
+  if (!peopleOpen) return;
+  const rows = [...peers.values()].sort((a, b) => a.info.name.localeCompare(b.info.name));
+  plistEl.innerHTML = rows.length ? '' : '<div class="hint">Nobody else here yet.</div>';
+  for (const p of rows) {
+    const r = document.createElement('div'); r.className = 'row';
+    r.innerHTML = `<span class="dot"></span><span class="nm"></span><button class="mute"></button><button class="rm">🚩 Remove</button>`;
+    r.querySelector('.dot').style.background = p.info.color;
+    r.querySelector('.nm').textContent = p.info.name;
+    const mb = r.querySelector('.mute');
+    mb.textContent = p.blocked ? '🔇 Muted' : 'Mute for me';
+    mb.classList.toggle('on', !!p.blocked);
+    mb.onclick = () => { p.blocked = !p.blocked; drawPeople(); };
+    const rb = r.querySelector('.rm');
+    if (p.voted) { rb.textContent = 'Voted'; rb.disabled = true; }
+    rb.onclick = async () => {
+      if (!confirm(`Vote to remove ${p.info.name}? If enough guests agree, they're taken out of the party and can't come back today.`)) return;
+      p.voted = p.blocked = true; drawPeople(); // you won't have to hear them while the vote runs
+      const res = await post('/remove', { from: me.id, id: p.info.id }).catch(() => null);
+      if (!res || !res.ok) return toast("Couldn't send your vote");
+      toast(res.removed ? `🚩 ${p.info.name} was removed` : `🚩 Vote counted (${res.votes} of ${res.need} needed). They're muted for you.`);
+    };
+    plistEl.appendChild(r);
+  }
+}
 
 const listEl = document.getElementById('list');
 let lastList = 0;

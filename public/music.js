@@ -26,7 +26,7 @@ const Music = (() => {
   const LABEL = { jazz: 'jazz', lofi: 'lo-fi', ambient: 'ambient', chip: 'chiptune', folk: 'acoustic' };
   const TEMPO = { jazz: 100, lofi: 78, ambient: 62, chip: 118, folk: 88 };
   const LEVEL = { jazz: 0.9, lofi: 0.95, ambient: 1.1, chip: 0.6, folk: 0.95 };
-  const ZONE_FADE = 420;     // open plan: how far past an area's edge its music carries
+  const ZONE_FADE = 320;     // open plan: how far past an area's edge its music carries
   const MASTER = 0.28;      // music sits well under voices (halved after feedback it was too loud)
   const KEYS = [0, -3, 2, -5, 5, -2, 3, -4];
 
@@ -86,13 +86,15 @@ const Music = (() => {
       const r = R.room;
       let v = 0, muffled = false, pan = 0;
       if (r.zone) {
-        // an area of the open room: full near its middle, fading to nothing a few groups away,
-        // and only a murmur from inside a snug
-        const dx = r.x - x, dy = r.y - y, d = Math.hypot(dx, dy);
-        v = d < r.r ? 1 : Math.max(0, 1 - (d - r.r) / ZONE_FADE) ** 1.6;
+        // an area of the open room: the same volume anywhere inside it, fading out as you walk away
+        // from its edge, and only a murmur from inside a snug
+        const [ax, ay, aw, ah] = r.rect || [r.x - r.r, r.y - r.r, r.r * 2, r.r * 2];
+        const dx = Math.max(ax - x, 0, x - (ax + aw)) * Math.sign(ax + aw / 2 - x), dy = Math.max(ay - y, 0, y - (ay + ah));
+        const d = Math.hypot(dx, dy);
+        v = Math.max(0, 1 - d / ZONE_FADE) ** 2;
         if (here) { v *= 0.12; muffled = true; }
         v *= R.stereo ?? 1; // its stereo's volume knob
-        pan = Math.max(-0.8, Math.min(0.8, dx / 500));
+        pan = Math.max(-0.8, Math.min(0.8, dx / 400)); // from beside the area it comes from that side
       } else if (here === r) v = 1;
       else if (doors[r.id]) {
         const dx = r.door.x + r.door.w / 2 - x, dy = r.door.y + r.door.h / 2 - y;
