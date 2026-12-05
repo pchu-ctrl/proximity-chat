@@ -26,7 +26,8 @@ const Music = (() => {
   const LABEL = { jazz: 'jazz', lofi: 'lo-fi', ambient: 'ambient', chip: 'chiptune', folk: 'acoustic' };
   const TEMPO = { jazz: 100, lofi: 78, ambient: 62, chip: 118, folk: 88 };
   const LEVEL = { jazz: 0.9, lofi: 0.95, ambient: 1.1, chip: 0.6, folk: 0.95 };
-  const ZONE_FADE = 320;     // open plan: how far past an area's edge its music carries
+  const ZONE_FADE = 560;     // open plan: how far past an area's edge its music carries (the hall
+                             // between areas sits ~270 px from them and should still hear it)
   const MASTER = 0.28;      // music sits well under voices (halved after feedback it was too loud)
   const KEYS = [0, -3, 2, -5, 5, -2, 3, -4];
 
@@ -82,16 +83,19 @@ const Music = (() => {
   function update(x, y) {
     if (!ac) return;
     const t = ac.currentTime, here = roomAt(x, y);
+    // between areas the nearest one's music leads and the others drop back, so the hall isn't a mash of songs
+    const zoneV = new Map();
+    for (const R of rooms.values()) if (R.room.zone) zoneV.set(R, zoneLevel(R.room, x, y).v);
+    const loudest = Math.max(0, ...zoneV.values());
     for (const R of rooms.values()) {
       const r = R.room;
       let v = 0, muffled = false, pan = 0;
       if (r.zone) {
         // an area of the open room: the same volume anywhere inside it, fading out as you walk away
         // from its edge, and only a murmur from inside a snug
-        const [ax, ay, aw, ah] = r.rect || [r.x - r.r, r.y - r.r, r.r * 2, r.r * 2];
-        const dx = Math.max(ax - x, 0, x - (ax + aw)) * Math.sign(ax + aw / 2 - x), dy = Math.max(ay - y, 0, y - (ay + ah));
-        const d = Math.hypot(dx, dy);
-        v = Math.max(0, 1 - d / ZONE_FADE) ** 2;
+        const z = zoneLevel(r, x, y);
+        v = z.v * (loudest > 0 ? (z.v / loudest) ** 2 : 0);
+        const dx = z.dx;
         if (here) { v *= 0.12; muffled = true; }
         v *= R.stereo ?? 1; // its stereo's volume knob
         pan = Math.max(-0.8, Math.min(0.8, dx / 400)); // from beside the area it comes from that side
@@ -108,6 +112,12 @@ const Music = (() => {
       R.filter.frequency.setTargetAtTime(muffled ? 750 : 18000, t, 0.2);
       R.panner.pan.setTargetAtTime(pan, t, 0.2);
     }
+  }
+
+  function zoneLevel(r, x, y) {
+    const [ax, ay, aw, ah] = r.rect || [r.x - r.r, r.y - r.r, r.r * 2, r.r * 2];
+    const dx = Math.max(ax - x, 0, x - (ax + aw)) * Math.sign(ax + aw / 2 - x), dy = Math.max(ay - y, 0, y - (ay + ah));
+    return { v: Math.max(0, 1 - Math.hypot(dx, dy) / ZONE_FADE) ** 1.5, dx };
   }
 
   function setStereo(id, vol) { const R = rooms.get(id); if (R) R.stereo = vol; else pendingStereo[id] = vol; }
